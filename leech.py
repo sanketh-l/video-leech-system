@@ -96,6 +96,7 @@ STATUS_TEXT = {
     "redirect": "their bot sent another bot/channel link — skipped, not followed",
     "gate": "their bot: join/verify gate",
     "empty": "no reply from their bot",
+    "refused": "their bot refuses this code (already used or dead)",
     "no-bot": "no link in the post",
 }
 
@@ -178,7 +179,7 @@ async def request_code(client, peer, code):
     log(f"      clicked /start {code[:22]}...")
 
     t0 = time.time()
-    seen, videos = set(), []
+    seen, videos, saw_text = set(), [], False
     last_video = 0.0
     while time.time() - t0 < TOTAL_CAP:
         await asyncio.sleep(2)
@@ -189,7 +190,12 @@ async def request_code(client, peer, code):
                 mb = m.media.document.size / 1e6
                 log(f"      <- video {len(videos)} ({mb:.1f} MB)")
             elif not m.media:
-                kind = classify(text_of(m))
+                text = text_of(m)
+                if text.startswith("/start"):
+                    continue          # our own request
+                if text.strip():
+                    saw_text = True   # "Fuck off...." is their normal greeting
+                kind = classify(text)
                 if kind == "other" and has_external_button(m):
                     kind = "redirect"
                 if kind in ("nag", "store", "gate", "redirect") and not videos:
@@ -200,7 +206,7 @@ async def request_code(client, peer, code):
             break
     if videos:
         return videos, "ok"
-    return [], "empty"
+    return [], ("refused" if saw_text else "empty")
 
 
 async def store_videos(client, videos, code):
@@ -280,7 +286,7 @@ async def main():
     log(f"Picked {len(groups)} post(s), oldest first")
 
     total, skipped, done = 0, [], 0
-    empty_streak = 0
+    refuse_streak = 0
     for i, g in enumerate(groups, 1):
         p = parse_group(g)
         pid = p["post_id"]
@@ -297,30 +303,35 @@ async def main():
             continue
 
         log(f"\n[{i}/{len(groups)}] post #{pid} code {code[:26]}...")
-        stop = False
+        stop, advance = False, True
         try:
             n, status = await process_group(client, p, code)
             if not n and status == "empty":
-                log("      no answer — one more try (4 s)...")
+                log("      silence — one more try (4 s)...")
                 await asyncio.sleep(4)
                 n, status = await process_group(client, p, code)
             total += n
-            if not n:
+            if n:
+                refuse_streak = 0
+            else:
                 log(f"      SKIP: {STATUS_TEXT.get(status, status)}")
                 skipped.append((pid, status))
-                empty_streak = empty_streak + 1 if status == "empty" else 0
-                if empty_streak >= 3:
-                    log("      their bot is ignoring us — stopping this run")
-                    stop = True
+                if status == "refused":
+                    refuse_streak += 1
+                    if refuse_streak >= 6:
+                        log("      their bot refuses everything — pausing this run")
+                        stop = True
         except FloodWaitError as e:
             log(f"      FloodWait {e.value}s — stopping this run")
-            stop = True
+            stop, advance = True, False
         except Exception as e:
             log(f"      error on post #{pid}: {type(e).__name__}: {e}")
             skipped.append((pid, f"error: {e}"))
-            stop = True
+            stop, advance = True, False
         if stop:
             log("      will resume from this post next run")
+            if advance:
+                set_cursor(pid)
             break
 
         done += 1
@@ -332,8 +343,9 @@ async def main():
 
     log(f"\n=== RUN COMPLETE === {done} post(s) handled, {total} video(s) stored")
     if skipped:
-        lines = [f"• #{pid}: {STATUS_TEXT.get(st, st)}" for pid, st in skipped]
-        alert("⚠️ Leech run finished with skips:\n" + "\n".join(lines))
+        lines = [f"• #{pid}: {STATUS_TEXT.get(st, st)}" for pid, st in skipped[:8]]
+        more = f"\n…and {len(skipped) - 8} more" if len(skipped) > 8 else ""
+        alert("⚠️ Leech run finished with skips:\n" + "\n".join(lines) + more)
     await client.disconnect()
 
 
