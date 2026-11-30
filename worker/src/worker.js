@@ -43,6 +43,18 @@ export default {
       return json(data || { files: [] });
     }
 
+    // last mirrored source post id -> "only new posts" marker
+    if (url.pathname === "/admin/watermark") {
+      if (!adminOk(request, env)) return forbidden();
+      if (request.method === "POST") {
+        const v = url.searchParams.get("v") || "0";
+        await env.KV.put("meta:watermark", v);
+        return json({ watermark: parseInt(v, 10) || 0 });
+      }
+      const v = await env.KV.get("meta:watermark");
+      return json({ watermark: v ? parseInt(v, 10) : 0 });
+    }
+
     // force a sweep now (cron also runs it every minute)
     if (url.pathname === "/admin/run-cleanup") {
       if (!adminOk(request, env)) return forbidden();

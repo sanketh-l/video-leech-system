@@ -42,6 +42,47 @@ STORAGE_CHANNEL_ID = int(_cfg("STORAGE_CHANNEL_ID"))
 PUBLIC_CHANNEL_ID = int(_cfg("PUBLIC_CHANNEL_ID"))
 OWNER_USER_ID = int(_cfg("OWNER_USER_ID"))
 SESSION_STRING = _cfg("SESSION_STRING")  # portable session for GitHub Actions
+WORKER_URL = _cfg("WORKER_URL") or "https://video-leech-bot.sanketh700.workers.dev"
+
+
+def worker_token():
+    """Admin token for the Worker (GitHub secret, else the local token file)."""
+    tok = _cfg("WORKER_ADMIN_TOKEN")
+    if tok:
+        return tok
+    try:
+        with open(os.path.join(PROJECT_DIR, "webhook_secret.txt"), "r",
+                  encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def _worker(path, method="GET"):
+    import json
+    import urllib.request
+    req = urllib.request.Request(WORKER_URL + path, method=method, headers={
+        "X-Admin-Token": worker_token(),
+        "User-Agent": "video-leech/1.0",
+    })
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def get_cursor():
+    """Last source post id finished -> 'only new posts' marker."""
+    try:
+        return int(_worker("/admin/watermark").get("watermark") or 0)
+    except Exception as e:
+        print(f"[cursor read FAILED: {e}]", flush=True)
+        return 0
+
+
+def set_cursor(post_id):
+    try:
+        _worker(f"/admin/watermark?v={int(post_id)}", method="POST")
+    except Exception as e:
+        print(f"[cursor write FAILED: {e}]", flush=True)
 
 
 def make_client():

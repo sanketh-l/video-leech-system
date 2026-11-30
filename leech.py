@@ -2,7 +2,11 @@
 
 One run:
   1. Connect as the account in .env.local / GitHub secrets.
-  2. Read the newest 10 post groups from the source channel.
+  2. Read the next N post groups from the source channel IN CHANNEL ORDER,
+     starting after the stored cursor (cursor 0 = start of the channel, so a
+     fresh start backfills the whole channel oldest -> newest, exactly the
+     order of their channel). The cursor lives in the Worker KV, so a run
+     never repeats a post it already handled.
   3. Skip codes already in the storage channel.
   4. Per new post:
        a. video already inside the post  -> use it (no click)
@@ -29,12 +33,13 @@ from telethon.tl.types import MessageMediaDocument, MessageMediaPhoto
 
 from common import (PROJECT_DIR, log, make_client, bot_api, ENV,
                     SOURCE_CHANNEL_ID, STORAGE_CHANNEL_ID, PUBLIC_CHANNEL_ID,
-                    OWNER_USER_ID, alert)
+                    OWNER_USER_ID, alert, get_cursor, set_cursor)
 
 OUR_BOT_USERNAME = "samvidsbot"
 TMP = os.path.join(PROJECT_DIR, "tmp")
 
-MAX_POSTS_PER_RUN = int(ENV.get("MAX_POSTS_PER_RUN", "10"))
+MAX_POSTS_PER_RUN = int(os.environ.get("MAX_POSTS_PER_RUN")
+                        or ENV.get("MAX_POSTS_PER_RUN", "30"))  # posts per run
 PAUSE_MIN, PAUSE_MAX = 3, 6     # between posts
 REPLY_TIMEOUT = 14              # max wait for their bot's first reaction
 QUIET_AFTER_VIDEO = 4           # keep listening this long after the last video
@@ -105,20 +110,27 @@ async def known_codes(client):
     return seen
 
 
-async def scan_source(client, max_posts=MAX_POSTS_PER_RUN):
-    """Newest max_posts post groups (albums + singles), ascending by id."""
+async def scan_source(client, cursor=0, max_posts=MAX_POSTS_PER_RUN):
+    """Next max_posts post groups after `cursor`, oldest first.
+
+    cursor=0 -> start at the very first post of their channel (full mirror in
+    their order). Otherwise only posts newer than the cursor are returned.
+    """
     src = await client.get_entity(SOURCE_CHANNEL_ID)
     albums, singles = {}, []
-    async for m in client.iter_messages(src, limit=150):
+    kwargs = {"reverse": True, "limit": 400}
+    if cursor:
+        kwargs["min_id"] = cursor
+    async for m in client.iter_messages(src, **kwargs):
         if m.grouped_id:
             albums.setdefault(m.grouped_id, []).append(m)
         else:
             singles.append([m])
-        if len(albums) + len(singles) >= max_posts + 8:
+        if len(albums) + len(singles) >= max_posts + 2:
             break
     groups = list(albums.values()) + singles
-    groups.sort(key=lambda g: max(x.id for x in g), reverse=True)
-    return src, sorted(groups[:max_posts], key=lambda g: max(x.id for x in g))
+    groups.sort(key=lambda g: max(x.id for x in g))
+    return src, groups[:max_posts]
 
 
 def parse_group(group):
@@ -260,43 +272,68 @@ async def main():
     log(f"Connected: {me.first_name} (id {me.id})")
 
     known = await known_codes(client)
-    log(f"Already in storage: {len(known)} code(s)")
+    cursor = get_cursor()
+    where = f"after post #{cursor}" if cursor else "start of their channel"
+    log(f"In storage: {len(known)} code(s) | resuming {where}")
 
-    _, groups = await scan_source(client)
-    new_groups = []
-    for g in groups:
+    _, groups = await scan_source(client, cursor)
+    log(f"Picked {len(groups)} post(s), oldest first")
+
+    total, skipped, done = 0, [], 0
+    empty_streak = 0
+    for i, g in enumerate(groups, 1):
         p = parse_group(g)
-        if p["codes"] and not (set(p["codes"]) & known):
-            new_groups.append(p)
-    log(f"Latest {len(groups)} post(s); new to process: {len(new_groups)}")
-
-    total, skipped = 0, []
-    for i, p in enumerate(new_groups, 1):
+        pid = p["post_id"]
+        if not p["codes"]:
+            log(f"\n[{i}/{len(groups)}] post #{pid}: no bot link — skipping")
+            set_cursor(pid)
+            done += 1
+            continue
         code = p["codes"][0]
-        log(f"\n[{i}/{len(new_groups)}] post #{p['post_id']} code {code[:26]}...")
+        if code in known:
+            log(f"\n[{i}/{len(groups)}] post #{pid}: already mirrored — skipping")
+            set_cursor(pid)
+            done += 1
+            continue
+
+        log(f"\n[{i}/{len(groups)}] post #{pid} code {code[:26]}...")
+        stop = False
         try:
             n, status = await process_group(client, p, code)
+            if not n and status == "empty":
+                log("      no answer — one more try (4 s)...")
+                await asyncio.sleep(4)
+                n, status = await process_group(client, p, code)
             total += n
             if not n:
                 log(f"      SKIP: {STATUS_TEXT.get(status, status)}")
-                skipped.append((p["post_id"], status))
+                skipped.append((pid, status))
+                empty_streak = empty_streak + 1 if status == "empty" else 0
+                if empty_streak >= 3:
+                    log("      their bot is ignoring us — stopping this run")
+                    stop = True
         except FloodWaitError as e:
-            log(f"      FloodWait {e.value}s — pausing")
-            await asyncio.sleep(e.value + 5)
+            log(f"      FloodWait {e.value}s — stopping this run")
+            stop = True
         except Exception as e:
-            log(f"      error on post #{p['post_id']}: {type(e).__name__}: {e}")
-            skipped.append((p["post_id"], f"error: {e}"))
-        if i < len(new_groups):
+            log(f"      error on post #{pid}: {type(e).__name__}: {e}")
+            skipped.append((pid, f"error: {e}"))
+            stop = True
+        if stop:
+            log("      will resume from this post next run")
+            break
+
+        done += 1
+        set_cursor(pid)
+        if i < len(groups):
             pause = random.randint(PAUSE_MIN, PAUSE_MAX)
             log(f"      pausing {pause}s...")
             await asyncio.sleep(pause)
 
-    log(f"\n=== RUN COMPLETE === {len(new_groups)} post(s), {total} video(s) stored")
+    log(f"\n=== RUN COMPLETE === {done} post(s) handled, {total} video(s) stored")
     if skipped:
         lines = [f"• #{pid}: {STATUS_TEXT.get(st, st)}" for pid, st in skipped]
         alert("⚠️ Leech run finished with skips:\n" + "\n".join(lines))
-    elif new_groups:
-        alert(f"✅ Leech: {len(new_groups)} post(s), {total} video(s) stored & reposted.")
     await client.disconnect()
 
 

@@ -1,14 +1,14 @@
 name: video-leech
 
 on:
-  workflow_dispatch:      # manual/API trigger — used for testing
-  # schedule:
-  #   - cron: "13 */6 * * *"   # every 6 hours — ENABLED after burner-account swap
+  workflow_dispatch:      # manual/API trigger
+  schedule:
+    - cron: "13 */6 * * *"   # every 6 hours — continues the mirror, new posts only
 
 jobs:
   leech:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -29,4 +29,6 @@ jobs:
           PUBLIC_CHANNEL_ID: ${{ secrets.PUBLIC_CHANNEL_ID }}
           OWNER_USER_ID: ${{ secrets.OWNER_USER_ID }}
           SESSION_STRING: ${{ secrets.SESSION_STRING }}
+          WORKER_ADMIN_TOKEN: ${{ secrets.WORKER_ADMIN_TOKEN }}
+          MAX_POSTS_PER_RUN: "30"
         run: python leech.py
