@@ -3,7 +3,7 @@ name: video-leech
 on:
   workflow_dispatch:      # manual/API trigger
   schedule:
-    - cron: "*/15 * * * *"   # every 15 min — grabs new posts within minutes
+    - cron: "*/30 * * * *"   # every 30 min (free Actions minutes cap it)
 
 concurrency:
   group: leech
