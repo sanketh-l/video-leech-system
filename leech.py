@@ -42,10 +42,10 @@ TMP = os.path.join(PROJECT_DIR, "tmp")
 MAX_POSTS_PER_RUN = int(os.environ.get("MAX_POSTS_PER_RUN")
                         or ENV.get("MAX_POSTS_PER_RUN", "30"))  # posts per run
 PAUSE_MIN, PAUSE_MAX = 6, 12    # between posts (gentle: avoids Telegram floods)
-REPLY_TIMEOUT = 14              # max wait for their bot's first reaction
-QUIET_AFTER_VIDEO = 4           # keep listening this long after the last video
+REPLY_TIMEOUT = 55              # their newer bot stays quiet ~40s before it answers
+QUIET_AFTER_VIDEO = 14          # bundles keep trickling in for a while
 RETRY_OLD = os.environ.get("RETRY_OLD", "0") == "1"  # off: new posts only
-TOTAL_CAP = 30                  # hard ceiling per code
+TOTAL_CAP = 150                 # one code can carry 80+ files
 
 LINK_RE = re.compile(r"t\.me/([A-Za-z0-9_]+)\?start=([A-Za-z0-9_\-]+)")
 
