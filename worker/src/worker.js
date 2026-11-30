@@ -55,6 +55,18 @@ export default {
       return json({ watermark: v ? parseInt(v, 10) : 0 });
     }
 
+    // posts whose code refused the leech -> retried on a later run
+    if (url.pathname === "/admin/retry") {
+      if (!adminOk(request, env)) return forbidden();
+      if (request.method === "POST") {
+        const v = url.searchParams.get("v") || "";
+        await env.KV.put("meta:retry", v);
+        return json({ ids: parseIds(v) });
+      }
+      const v = await env.KV.get("meta:retry");
+      return json({ ids: parseIds(v || "") });
+    }
+
     // force a sweep now (cron also runs it every minute)
     if (url.pathname === "/admin/run-cleanup") {
       if (!adminOk(request, env)) return forbidden();
@@ -79,6 +91,11 @@ export default {
     ctx.waitUntil(runCleanup(env));
   }
 };
+
+function parseIds(v) {
+  return v.split(",").map(function (x) { return parseInt(x, 10); })
+    .filter(function (n) { return !isNaN(n); });
+}
 
 function json(obj) {
   return new Response(JSON.stringify(obj), {

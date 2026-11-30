@@ -33,7 +33,8 @@ from telethon.tl.types import MessageMediaDocument, MessageMediaPhoto
 
 from common import (PROJECT_DIR, log, make_client, bot_api, ENV,
                     SOURCE_CHANNEL_ID, STORAGE_CHANNEL_ID, PUBLIC_CHANNEL_ID,
-                    OWNER_USER_ID, alert, get_cursor, set_cursor)
+                    OWNER_USER_ID, alert, get_cursor, set_cursor,
+                    get_retry, set_retry)
 
 OUR_BOT_USERNAME = "samvidsbot"
 TMP = os.path.join(PROJECT_DIR, "tmp")
@@ -342,27 +343,47 @@ async def main():
     where = f"after post #{cursor}" if cursor else "start of their channel"
     log(f"In storage: {len(known)} code(s) | resuming {where}")
 
+    src = await client.get_entity(SOURCE_CHANNEL_ID)
     _, groups = await scan_source(client, cursor)
+    retry_ids = get_retry()
+    retry_set = set(retry_ids)
+    retry_groups = []
+    if retry_ids:
+        try:
+            msgs = await client.get_messages(src, ids=retry_ids[:8])
+        except Exception as e:
+            log(f"retry fetch failed: {e}")
+            msgs = []
+        for m in msgs:
+            if m is not None and (text_of(m) or m.media is not None):
+                retry_groups.append([m])
+        if retry_groups:
+            log(f"Retrying {len(retry_groups)} post(s) that refused us earlier")
     log(f"Picked {len(groups)} post(s), oldest first")
+    work = [(g, True) for g in retry_groups] + [(g, False) for g in groups]
 
     total, skipped, done = 0, [], 0
     refuse_streak = 0
-    for i, g in enumerate(groups, 1):
+    for i, (g, is_retry) in enumerate(work, 1):
         p = parse_group(g)
         pid = p["post_id"]
+        tag = "[retry] " if is_retry else ""
         if not p["codes"]:
-            log(f"\n[{i}/{len(groups)}] post #{pid}: no bot link — skipping")
-            set_cursor(pid)
+            log(f"\n[{i}/{len(work)}] {tag}post #{pid}: no bot link — skipping")
+            if not is_retry:
+                set_cursor(pid)
             done += 1
             continue
         code = p["codes"][0]
         if code in known:
-            log(f"\n[{i}/{len(groups)}] post #{pid}: already mirrored — skipping")
-            set_cursor(pid)
+            log(f"\n[{i}/{len(work)}] {tag}post #{pid}: already mirrored — skipping")
+            if not is_retry:
+                set_cursor(pid)
+            retry_set.discard(pid)
             done += 1
             continue
 
-        log(f"\n[{i}/{len(groups)}] post #{pid} code {code[:26]}...")
+        log(f"\n[{i}/{len(work)}] {tag}post #{pid} code {code[:26]}...")
         stop, advance = False, True
         try:
             n, status = await process_group(client, p, code)
@@ -373,14 +394,18 @@ async def main():
             total += n
             if n:
                 refuse_streak = 0
+                known.add(code)
+                retry_set.discard(pid)
             else:
                 log(f"      SKIP: {STATUS_TEXT.get(status, status)}")
                 skipped.append((pid, status))
+                if status in ("refused", "empty"):
+                    retry_set.add(pid)      # their bot may hand it out later
                 if status == "refused":
                     refuse_streak += 1
-                    if refuse_streak >= 6:
-                        log("      their bot refuses everything — pausing this run")
-                        stop = True
+                    if refuse_streak >= 25:
+                        log("      refused 25 times in a row — pausing this run")
+                        stop, advance = True, False
         except FloodWaitError as e:
             log(f"      FloodWait {flood_seconds(e)}s — stopping this run")
             stop, advance = True, False
@@ -390,16 +415,20 @@ async def main():
             stop, advance = True, False
         if stop:
             log("      will resume from this post next run")
-            if advance:
+            if advance and not is_retry:
                 set_cursor(pid)
             break
 
         done += 1
-        set_cursor(pid)
-        if i < len(groups):
+        if not is_retry:
+            set_cursor(pid)
+        if i < len(work):
             pause = random.randint(PAUSE_MIN, PAUSE_MAX)
             log(f"      pausing {pause}s...")
             await asyncio.sleep(pause)
+
+    if retry_set != set(retry_ids):
+        set_retry(sorted(retry_set))
 
     log(f"\n=== RUN COMPLETE === {done} post(s) handled, {total} video(s) stored")
     if skipped:

@@ -85,6 +85,23 @@ def set_cursor(post_id):
         print(f"[cursor write FAILED: {e}]", flush=True)
 
 
+def get_retry():
+    """Posts whose code refused us -> worth another try on a later run."""
+    try:
+        return [int(x) for x in (_worker("/admin/retry").get("ids") or [])]
+    except Exception as e:
+        print(f"[retry read FAILED: {e}]", flush=True)
+        return []
+
+
+def set_retry(ids):
+    try:
+        v = ",".join(str(int(x)) for x in sorted(set(ids)))
+        _worker(f"/admin/retry?v={v}", method="POST")
+    except Exception as e:
+        print(f"[retry write FAILED: {e}]", flush=True)
+
+
 def make_client():
     """Create a Telethon client: portable string session (Actions) or local file."""
     from telethon import TelegramClient
