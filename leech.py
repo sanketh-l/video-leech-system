@@ -69,6 +69,28 @@ def is_video_doc(media):
     return False
 
 
+def is_animation_doc(media):
+    """GIFs arrive as documents flagged 'animated'."""
+    if isinstance(media, MessageMediaDocument):
+        doc = media.document
+        return any(a.__class__.__name__ == "DocumentAttributeAnimated"
+                   for a in getattr(doc, "attributes", []))
+    return False
+
+
+def is_copyable_doc(media):
+    """Videos AND GIFs are mirrored the same way."""
+    return is_video_doc(media) or is_animation_doc(media)
+
+
+def media_label(media):
+    return "GIF" if is_animation_doc(media) else "video"
+
+
+def send_kwargs(media):
+    return {"supports_streaming": True} if is_video_doc(media) else {}
+
+
 def text_of(msg):
     return (msg.raw_text or "") if msg else ""
 
