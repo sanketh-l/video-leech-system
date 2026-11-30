@@ -134,12 +134,13 @@ async function handleUpdate(update, env) {
     // ---- 1. channel_post from the STORAGE channel: record file_ids ----
     const cp = update.channel_post;
     if (cp && cp.chat && Number(cp.chat.id) === storageChatId(env)) {
-      const media = cp.video || cp.document;
+      const media = cp.video || cp.animation || cp.document;
       const code = (cp.caption || "").trim();
       if (media && code) {
+        const kind = cp.animation ? "animation" : (cp.video ? "video" : "document");
         const existing = await env.KV.get("code:" + code, "json") || { files: [] };
         if (!existing.files.some(function (f) { return f.id === media.file_id; })) {
-          existing.files.push({ id: media.file_id, type: cp.video ? "video" : "document" });
+          existing.files.push({ id: media.file_id, type: kind });
         }
         existing.updated_at = new Date().toISOString();
         await env.KV.put("code:" + code, JSON.stringify(existing));
@@ -183,9 +184,11 @@ async function deliverBundle(env, chatId, code, files) {
   const ids = [];
   let sent = 0;
   for (const f of files) {
-    const method = f.type === "video" ? "sendVideo" : "sendDocument";
+    const type = f.type || "document";
+    const method = type === "video" ? "sendVideo"
+      : (type === "animation" ? "sendAnimation" : "sendDocument");
     const body = { chat_id: chatId };
-    body[f.type] = f.id;
+    body[type] = f.id;
     const r = await tg(env, method, body);
     const j = await r.json();
     if (j.ok) {

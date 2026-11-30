@@ -197,15 +197,16 @@ async def request_code(client, peer, code, sink=None):
     while time.time() - t0 < TOTAL_CAP:
         await asyncio.sleep(2)
         for m in await fetch_since(client, peer, baseline, seen):
-            if is_video_doc(m.media):
+            if is_copyable_doc(m.media):
                 videos.append(m)
                 last_video = time.time()
                 mb = m.media.document.size / 1e6
+                label = media_label(m.media)
                 if sink is not None and await sink(m):
-                    log(f"      <- video {len(videos)} ({mb:.1f} MB) — stored")
+                    log(f"      <- {label} {len(videos)} ({mb:.1f} MB) — stored")
                 else:
                     unstored.append(m)
-                    log(f"      <- video {len(videos)} ({mb:.1f} MB)")
+                    log(f"      <- {label} {len(videos)} ({mb:.1f} MB)")
             elif not m.media:
                 text = text_of(m)
                 if text.startswith("/start"):
@@ -231,7 +232,7 @@ async def copy_one(client, msg, code):
     for _ in range(2):
         try:
             await client.send_file(STORAGE_CHANNEL_ID, msg.media, caption=code,
-                                   supports_streaming=True)
+                                   **send_kwargs(msg.media))
             return True
         except FloodWaitError as e:
             log(f"      FloodWait {flood_seconds(e)}s — retrying instant copy")
@@ -248,14 +249,14 @@ async def store_videos(client, videos, code):
     for i, v in enumerate(videos, 1):
         try:
             await client.send_file(STORAGE_CHANNEL_ID, v.media, caption=code,
-                                   supports_streaming=True)
+                                   **send_kwargs(v.media))
             stored += 1
-            log(f"      video {i}: copied to storage OK")
+            log(f"      {media_label(v.media)} {i}: copied to storage OK")
         except FloodWaitError as e:
-            log(f"      FloodWait {flood_seconds(e)}s — retrying video {i}")
+            log(f"      FloodWait {flood_seconds(e)}s — retrying {media_label(v.media)} {i}")
             await asyncio.sleep(flood_pause(e))
             await client.send_file(STORAGE_CHANNEL_ID, v.media, caption=code,
-                                   supports_streaming=True)
+                                   **send_kwargs(v.media))
             stored += 1
             log(f"      video {i}: copied to storage OK")
         await asyncio.sleep(1)
@@ -264,7 +265,7 @@ async def store_videos(client, videos, code):
 
 async def process_group(client, p, code):
     """One post: get videos -> storage -> public. Returns (count, status)."""
-    videos = [m for m in p["direct_docs"] if is_video_doc(m.media)]
+    videos = [m for m in p["direct_docs"] if is_copyable_doc(m.media)]
     status = "direct"
     unstored = list(videos)
     if videos:
