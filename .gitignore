@@ -1,0 +1,18 @@
+# Secrets
+.env.local
+*.session
+*.session-journal
+webhook_secret.txt
+login_qr.png
+login.log
+run.log
+worker/tail.log
+
+# Python
+__pycache__/
+.venv/
+*.pyc
+
+# Local state
+state/
+tmp/

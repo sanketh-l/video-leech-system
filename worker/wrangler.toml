@@ -1,0 +1,7 @@
+name = "video-leech-bot"
+main = "src/worker.js"
+compatibility_date = "2024-11-01"
+
+[[kv_namespaces]]
+binding = "KV"
+id = "c98fc42dc7b34f62a58f10edfd5ae730"

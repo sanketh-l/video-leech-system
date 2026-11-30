@@ -1,0 +1,32 @@
+name: video-leech
+
+on:
+  workflow_dispatch:      # manual/API trigger — used for testing
+  # schedule:
+  #   - cron: "13 */6 * * *"   # every 6 hours — ENABLED after burner-account swap
+
+jobs:
+  leech:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run leech (gentle mode)
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          SOURCE_CHANNEL_ID: ${{ secrets.SOURCE_CHANNEL_ID }}
+          STORAGE_CHANNEL_ID: ${{ secrets.STORAGE_CHANNEL_ID }}
+          PUBLIC_CHANNEL_ID: ${{ secrets.PUBLIC_CHANNEL_ID }}
+          OWNER_USER_ID: ${{ secrets.OWNER_USER_ID }}
+          SESSION_STRING: ${{ secrets.SESSION_STRING }}
+        run: python leech.py

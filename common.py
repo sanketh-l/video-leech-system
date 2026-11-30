@@ -1,0 +1,90 @@
+"""Shared config + Telegram client helpers for the video leech system."""
+import os
+import sys
+
+# Windows consoles often default to cp1252 — force UTF-8 so emoji/✅ don't crash
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
+ENV_PATH = os.path.join(PROJECT_DIR, ".env.local")
+SESSION_NAME = os.path.join(PROJECT_DIR, "burner")
+
+
+def load_env(path=ENV_PATH):
+    """Parse a simple KEY=VALUE env file."""
+    env = {}
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if "=" in line:
+                key, _, value = line.partition("=")
+                env[key.strip()] = value.strip()
+    return env
+
+
+ENV = load_env()
+
+# OS environment variables win over .env.local (GitHub Actions sets them as secrets)
+def _cfg(key):
+    return os.environ.get(key) or ENV.get(key)
+
+API_ID = int(_cfg("TELEGRAM_API_ID"))
+API_HASH = _cfg("TELEGRAM_API_HASH")
+BOT_TOKEN = _cfg("BOT_TOKEN")
+SOURCE_CHANNEL_ID = int(_cfg("SOURCE_CHANNEL_ID"))
+STORAGE_CHANNEL_ID = int(_cfg("STORAGE_CHANNEL_ID"))
+PUBLIC_CHANNEL_ID = int(_cfg("PUBLIC_CHANNEL_ID"))
+OWNER_USER_ID = int(_cfg("OWNER_USER_ID"))
+SESSION_STRING = _cfg("SESSION_STRING")  # portable session for GitHub Actions
+
+
+def make_client():
+    """Create a Telethon client: portable string session (Actions) or local file."""
+    from telethon import TelegramClient
+    from telethon.sessions import StringSession
+    if SESSION_STRING:
+        return TelegramClient(StringSession(SESSION_STRING), API_ID, API_HASH)
+    return TelegramClient(SESSION_NAME, API_ID, API_HASH)
+
+
+def bot_api(method: str, payload: dict):
+    """Call our bot's Bot API (used for alerts and channel posts)."""
+    import json
+    import urllib.request
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/{method}"
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=data,
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def bot_get_updates(offset=None, timeout=0):
+    """Long-poll our bot's updates (used to capture file_ids from storage)."""
+    import json
+    import urllib.parse
+    import urllib.request
+    params = {"timeout": timeout}
+    if offset:
+        params["offset"] = offset
+    url = (f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates?"
+           + urllib.parse.urlencode(params))
+    with urllib.request.urlopen(url, timeout=60) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def alert(text: str):
+    """Send an alert to Sanketh's main account via the bot."""
+    try:
+        bot_api("sendMessage", {"chat_id": OWNER_USER_ID, "text": text})
+        print(f"[alert sent] {text[:80]}")
+    except Exception as e:  # never crash a run because of an alert
+        print(f"[alert FAILED: {e}] {text[:80]}")
+
+
+def log(*args):
+    print(*args, flush=True)
