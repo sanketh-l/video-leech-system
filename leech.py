@@ -53,6 +53,14 @@ def flood_seconds(e):
     return getattr(e, "seconds", None) or getattr(e, "value", None) or 30
 
 
+def flood_pause(e, extra=3):
+    """Sleep a flood wait, but never park the run for hours."""
+    n = flood_seconds(e)
+    if n > 240:
+        raise RuntimeError(f"Telegram wants {n}s wait — stopping this run")
+    return n + extra
+
+
 def is_video_doc(media):
     if isinstance(media, MessageMediaDocument):
         doc = media.document
@@ -179,7 +187,7 @@ async def request_code(client, peer, code):
         await client.send_message(peer, f"/start {code}")
     except FloodWaitError as e:
         log(f"      FloodWait {flood_seconds(e)}s — waiting")
-        await asyncio.sleep(flood_seconds(e) + 3)
+        await asyncio.sleep(flood_pause(e))
         await client.send_message(peer, f"/start {code}")
     log(f"      clicked /start {code[:22]}...")
 
@@ -225,7 +233,7 @@ async def store_videos(client, videos, code):
             log(f"      video {i}: copied to storage OK")
         except FloodWaitError as e:
             log(f"      FloodWait {flood_seconds(e)}s — retrying video {i}")
-            await asyncio.sleep(flood_seconds(e) + 3)
+            await asyncio.sleep(flood_pause(e))
             await client.send_file(STORAGE_CHANNEL_ID, v.media, caption=code,
                                    supports_streaming=True)
             stored += 1
