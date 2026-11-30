@@ -348,15 +348,20 @@ async def main():
     retry_ids = get_retry()
     retry_set = set(retry_ids)
     retry_groups = []
-    if retry_ids:
+    for pid in retry_ids[:8]:
         try:
-            msgs = await client.get_messages(src, ids=retry_ids[:8])
+            near = await client.get_messages(
+                src, ids=list(range(max(1, pid - 5), pid + 1)))
         except Exception as e:
-            log(f"retry fetch failed: {e}")
-            msgs = []
-        for m in msgs:
-            if m is not None and (text_of(m) or m.media is not None):
-                retry_groups.append([m])
+            log(f"retry fetch failed for #{pid}: {e}")
+            continue
+        near = [m for m in near if m is not None]
+        if not near:
+            continue
+        tail = next((m for m in near if m.id == pid), near[-1])
+        gid = getattr(tail, "grouped_id", None)
+        grp = [m for m in near if getattr(m, "grouped_id", None) == gid] if gid else [tail]
+        retry_groups.append(grp or [tail])
         if retry_groups:
             log(f"Retrying {len(retry_groups)} post(s) that refused us earlier")
     log(f"Picked {len(groups)} post(s), oldest first")
