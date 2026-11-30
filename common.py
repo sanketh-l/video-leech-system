@@ -13,8 +13,10 @@ SESSION_NAME = os.path.join(PROJECT_DIR, "burner")
 
 
 def load_env(path=ENV_PATH):
-    """Parse a simple KEY=VALUE env file."""
+    """Parse a simple KEY=VALUE env file (optional — Actions uses OS env vars)."""
     env = {}
+    if not os.path.exists(path):
+        return env
     with open(path, "r", encoding="utf-8") as f:
         for line in f:
             line = line.strip()
