@@ -40,7 +40,7 @@ TMP = os.path.join(PROJECT_DIR, "tmp")
 
 MAX_POSTS_PER_RUN = int(os.environ.get("MAX_POSTS_PER_RUN")
                         or ENV.get("MAX_POSTS_PER_RUN", "30"))  # posts per run
-PAUSE_MIN, PAUSE_MAX = 3, 6     # between posts
+PAUSE_MIN, PAUSE_MAX = 6, 12    # between posts (gentle: avoids Telegram floods)
 REPLY_TIMEOUT = 14              # max wait for their bot's first reaction
 QUIET_AFTER_VIDEO = 4           # keep listening this long after the last video
 TOTAL_CAP = 30                  # hard ceiling per code
