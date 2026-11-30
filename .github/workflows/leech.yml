@@ -2,8 +2,14 @@ name: video-leech
 
 on:
   workflow_dispatch:      # manual/API trigger
-  schedule:
-    - cron: "*/30 * * * *"   # every 30 min (free Actions minutes cap it)
+    inputs:
+      dry_run:
+        description: "Plan only - never click their bot"
+        type: boolean
+        default: false
+  # schedule temporarily off while their bot cools down; uncomment to resume
+  # schedule:
+  #   - cron: "*/30 * * * *"   # every 30 min (free Actions minutes cap it)
 
 concurrency:
   group: leech
@@ -41,4 +47,5 @@ jobs:
           SESSION_STRING: ${{ secrets.SESSION_STRING }}
           WORKER_ADMIN_TOKEN: ${{ secrets.WORKER_ADMIN_TOKEN }}
           MAX_POSTS_PER_RUN: "5"
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '1' || '0' }}
         run: python leech.py

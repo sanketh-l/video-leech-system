@@ -45,6 +45,8 @@ PAUSE_MIN, PAUSE_MAX = 8, 14    # gap between one finished post and the next cli
 REPLY_TIMEOUT = 20              # their bot answers in 5-10 s when it is healthy
 QUIET_AFTER_VIDEO = 10          # stop once the bundle has gone quiet
 RETRY_OLD = os.environ.get("RETRY_OLD", "0") == "1"  # off: new posts only
+DRY_RUN = os.environ.get("DRY_RUN", "0") == "1"      # plan only, never touch their bot
+DRY_RUN_FROM = int(os.environ.get("DRY_RUN_FROM") or 0)  # plan as if the cursor were here
 TOTAL_CAP = 240                 # one code can legitimately carry 80+ files
 
 LINK_RE = re.compile(r"t\.me/([A-Za-z0-9_]+)\?start=([A-Za-z0-9_\-]+)")
@@ -206,6 +208,9 @@ async def fetch_since(client, peer, baseline, seen):
 
 async def request_code(client, peer, code, sink=None):
     """Send ONE /start and grab every video the instant their bot sends it."""
+    if DRY_RUN:
+        log("      DRY RUN — click suppressed")
+        return [], "dry", []
     baseline = await newest_id(client, peer)
     try:
         await client.send_message(peer, f"/start {code}")
@@ -337,7 +342,7 @@ async def main():
     log(f"Connected: {me.first_name} (id {me.id})")
 
     known = await known_codes(client)
-    cursor = get_cursor()
+    cursor = DRY_RUN_FROM if (DRY_RUN and DRY_RUN_FROM) else get_cursor()
     where = f"after post #{cursor}" if cursor else "start of their channel"
     log(f"In storage: {len(known)} code(s) | resuming {where}")
 
@@ -364,6 +369,26 @@ async def main():
             log(f"Retrying {len(retry_groups)} post(s) that refused us earlier")
     log(f"Picked {len(groups)} post(s), oldest first")
     work = [(g, True) for g in retry_groups] + [(g, False) for g in groups]
+
+    if DRY_RUN:
+        log("\n=== DRY RUN — no click, no post, nothing sent to their bot ===")
+        for g, is_retry in work:
+            p = parse_group(g)
+            tag = "[retry] " if is_retry else ""
+            if not p["codes"]:
+                log(f"  {tag}#{p['post_id']}: no bot link — would skip")
+            elif p["codes"][0] in known:
+                log(f"  {tag}#{p['post_id']}: already mirrored — would skip")
+            else:
+                n = len(p["direct_docs"])
+                if n:
+                    log(f"  {tag}#{p['post_id']}: no click — {n} file(s) already in the post")
+                else:
+                    log(f"  {tag}#{p['post_id']}: would click /start {p['codes'][0]}")
+                log("      then copy → storage → posters channel")
+        log(f"=== DRY RUN END === {len(work)} post(s) in the plan, 0 request(s) sent")
+        await client.disconnect()
+        return
 
     total, skipped, done = 0, [], 0
     refuse_streak = 0
