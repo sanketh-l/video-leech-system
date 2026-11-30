@@ -324,7 +324,7 @@ async def process_group(client, p, code):
         except OSError:
             pass
     log(f"      reposted to public channel OK (post #{p['post_id']})")
-    return stored, "ok"
+    return len(videos), "ok"
 
 
 async def main():
