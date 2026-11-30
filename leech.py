@@ -55,23 +55,40 @@ def text_of(msg):
     return (msg.raw_text or "") if msg else ""
 
 
+LINK_ANY = re.compile(r"(?:https?://)?(?:t\.me|telegram\.me)/", re.I)
+
+
 def classify(text):
-    """What kind of reply is this?"""
+    """What kind of reply is this? Never follow anything -> we only classify."""
     if not text:
         return "other"
     t = text.lower()
     if "ᴘʀᴇᴠɪᴏᴜs" in text or "previous message" in t:
         return "nag"          # "Previous Message was Deleted"
+    if LINK_ANY.search(text):
+        # another bot / channel / invite link (e.g. RISK_TAKING_02_bot, t.me/+...)
+        return "redirect"
     if "here is your link" in t:
-        return "store"        # points at their file-store bot (join gate)
+        return "store"        # text-only pointer at their file-store bot
     if "join now" in t or "ᴠᴇʀɪғʏ" in text or "verify" in t:
         return "gate"
     return "other"            # "Fuck off...", copyright notice, etc.
 
 
+def has_external_button(msg):
+    """Inline URL buttons that send people to another bot or channel."""
+    for row in (getattr(msg, "buttons", None) or []):
+        for b in row:
+            url = getattr(b, "url", None)
+            if url and LINK_ANY.search(url):
+                return True
+    return False
+
+
 STATUS_TEXT = {
     "nag": "their bot: previous delivery expired (nag screen)",
     "store": "their bot: store link instead (needs joining their promo channel)",
+    "redirect": "their bot sent another bot/channel link — skipped, not followed",
     "gate": "their bot: join/verify gate",
     "empty": "no reply from their bot",
     "no-bot": "no link in the post",
@@ -161,7 +178,9 @@ async def request_code(client, peer, code):
                 log(f"      <- video {len(videos)} ({mb:.1f} MB)")
             elif not m.media:
                 kind = classify(text_of(m))
-                if kind in ("nag", "store", "gate") and not videos:
+                if kind == "other" and has_external_button(m):
+                    kind = "redirect"
+                if kind in ("nag", "store", "gate", "redirect") and not videos:
                     return [], kind
         if videos and time.time() - last_video >= QUIET_AFTER_VIDEO:
             break

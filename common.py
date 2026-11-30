@@ -53,16 +53,26 @@ def make_client():
     return TelegramClient(SESSION_NAME, API_ID, API_HASH)
 
 
-def bot_api(method: str, payload: dict):
-    """Call our bot's Bot API (used for alerts and channel posts)."""
+def bot_api(method: str, payload: dict, retries: int = 3):
+    """Call our bot's Bot API with retries (transient TLS drops happen on runners)."""
     import json
+    import time
     import urllib.request
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/{method}"
     data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(url, data=data,
-                                 headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    last = None
+    for attempt in range(retries):
+        try:
+            req = urllib.request.Request(url, data=data, headers={
+                "Content-Type": "application/json",
+                "User-Agent": "video-leech/1.0",
+            })
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except Exception as e:
+            last = e
+            time.sleep(2 * (attempt + 1))
+    raise last
 
 
 def bot_get_updates(offset=None, timeout=0):
