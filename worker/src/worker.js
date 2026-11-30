@@ -1,11 +1,16 @@
 /**
  * Video Leech Bot — Cloudflare Worker (always online)
  *
- * Responsibilities:
- *  1. User clicks t.me/samvidsbot?start=CODE  -> send ALL stored videos for that code
- *  2. Storage channel posts (video + caption=CODE) -> record code -> [file_id] in KV
- *  3. /health -> quick status page
+ *  1. t.me/samvidsbot?start=CODE -> send ALL videos stored for that code
+ *  2. after FILE_TTL_SECONDS (default 600 = 10 min) those messages are
+ *     deleted and a "deleted, get it again" message with the same link is sent
+ *  3. storage channel posts (video + caption=CODE) -> record code -> file_id(s)
+ *  4. cron every minute -> runCleanup()
+ *
+ * Routes: /health  /stats  /admin/purge  /admin/code  /admin/run-cleanup
  */
+
+const DEFAULT_TTL = 600;
 
 export default {
   async fetch(request, env, ctx) {
@@ -16,54 +21,39 @@ export default {
     }
 
     if (url.pathname === "/stats") {
-      const keys = [];
-      let cursor = undefined;
-      do {
-        const page = await env.KV.list(cursor ? { cursor } : {});
-        keys.push(...page.keys.map(k => k.name));
-        cursor = page.list_complete ? undefined : page.cursor;
-      } while (cursor);
-      return new Response(JSON.stringify({ codes: keys.length, keys }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
+      const keys = await listAll(env.KV, "");
+      const jobs = keys.filter(function (k) { return k.indexOf("job:") === 0; }).length;
+      const codes = keys.filter(function (k) { return k.indexOf("code:") === 0; }).length;
+      return json({ codes: codes, pending_deletions: jobs, keys: keys });
     }
 
     // one-shot maintenance: wipe every code -> files mapping
     if (url.pathname === "/admin/purge") {
-      if (env.WEBHOOK_SECRET && request.headers.get("X-Admin-Token") !== env.WEBHOOK_SECRET) {
-        return new Response("forbidden", { status: 403 });
-      }
-      const names = [];
-      let cursor = undefined;
-      do {
-        const page = await env.KV.list(cursor ? { cursor } : {});
-        names.push(...page.keys.map(k => k.name));
-        cursor = page.list_complete ? undefined : page.cursor;
-      } while (cursor);
+      if (!adminOk(request, env)) return forbidden();
+      const names = await listAll(env.KV, "");
       for (const name of names) await env.KV.delete(name);
-      return new Response(JSON.stringify({ deleted: names.length }), {
-        status: 200, headers: { "Content-Type": "application/json" },
-      });
+      return json({ deleted: names.length });
     }
 
-    // inspect what the bot will send for a code (admin only)
+    // inspect what the bot will send for a code
     if (url.pathname === "/admin/code") {
-      if (env.WEBHOOK_SECRET && request.headers.get("X-Admin-Token") !== env.WEBHOOK_SECRET) {
-        return new Response("forbidden", { status: 403 });
-      }
+      if (!adminOk(request, env)) return forbidden();
       const code = url.searchParams.get("c") || "";
-      const data = await env.KV.get(`code:${code}`, "json");
-      return new Response(JSON.stringify(data || { files: [] }), {
-        status: 200, headers: { "Content-Type": "application/json" },
-      });
+      const data = await env.KV.get("code:" + code, "json");
+      return json(data || { files: [] });
+    }
+
+    // force a sweep now (cron also runs it every minute)
+    if (url.pathname === "/admin/run-cleanup") {
+      if (!adminOk(request, env)) return forbidden();
+      const n = await runCleanup(env);
+      return json({ cleaned: n });
     }
 
     if (url.pathname === "/webhook" && request.method === "POST") {
-      // verify secret header
       if (env.WEBHOOK_SECRET &&
           request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.WEBHOOK_SECRET) {
-        return new Response("forbidden", { status: 403 });
+        return forbidden();
       }
       const update = await request.json();
       ctx.waitUntil(handleUpdate(update, env));
@@ -71,19 +61,60 @@ export default {
     }
 
     return new Response("not found", { status: 404 });
+  },
+
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(runCleanup(env));
   }
 };
 
+function json(obj) {
+  return new Response(JSON.stringify(obj), {
+    status: 200, headers: { "Content-Type": "application/json" },
+  });
+}
+
+function forbidden() {
+  return new Response("forbidden", { status: 403 });
+}
+
+function adminOk(request, env) {
+  if (!env.WEBHOOK_SECRET) return true;
+  return request.headers.get("X-Admin-Token") === env.WEBHOOK_SECRET;
+}
+
 function tg(env, method, payload) {
-  return fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`, {
+  return fetch("https://api.telegram.org/bot" + env.BOT_TOKEN + "/" + method, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
 }
 
+function ttl(env) {
+  const n = parseInt(env.FILE_TTL_SECONDS || "", 10);
+  return isNaN(n) || n < 30 ? DEFAULT_TTL : n;
+}
+
+function botUser(env) {
+  return env.BOT_USERNAME || "samvidsbot";
+}
+
 function storageChatId(env) {
   return Number(env.STORAGE_CHAT_ID);
+}
+
+async function listAll(kv, prefix) {
+  const names = [];
+  let cursor = undefined;
+  do {
+    const opts = cursor ? { cursor: cursor } : {};
+    if (prefix) opts.prefix = prefix;
+    const page = await kv.list(opts);
+    for (const k of page.keys) names.push(k.name);
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  return names;
 }
 
 async function handleUpdate(update, env) {
@@ -94,36 +125,33 @@ async function handleUpdate(update, env) {
       const media = cp.video || cp.document;
       const code = (cp.caption || "").trim();
       if (media && code) {
-        const type = cp.video ? "video" : "document";
-        const existing = await env.KV.get(`code:${code}`, "json") || { files: [] };
-        // avoid duplicates
-        if (!existing.files.some(f => f.id === media.file_id)) {
-          existing.files.push({ id: media.file_id, type });
+        const existing = await env.KV.get("code:" + code, "json") || { files: [] };
+        if (!existing.files.some(function (f) { return f.id === media.file_id; })) {
+          existing.files.push({ id: media.file_id, type: cp.video ? "video" : "document" });
         }
         existing.updated_at = new Date().toISOString();
-        await env.KV.put(`code:${code}`, JSON.stringify(existing));
-        console.log(`stored code=${code} total_files=${existing.files.length}`);
+        await env.KV.put("code:" + code, JSON.stringify(existing));
+        console.log("stored code=" + code + " total_files=" + existing.files.length);
       }
       return;
     }
 
-    // ---- 2. user clicks: /start CODE in private chat ----
+    // ---- 2. user clicks the link: /start CODE ----
     const msg = update.message;
-    if (msg && msg.text && msg.text.startsWith("/start")) {
+    if (msg && msg.text && msg.text.indexOf("/start") === 0) {
       const parts = msg.text.split(" ");
       const payload = parts[1] || "";
       const chatId = msg.chat.id;
 
       if (!payload) {
-        // plain START without a code — welcome message
         await tg(env, "sendMessage", {
           chat_id: chatId,
-          text: "👋 Send me a video link from our channel, or tap a link in the channel!",
+          text: "👋 Tap a link on our channel to get the videos.",
         });
         return;
       }
 
-      const data = await env.KV.get(`code:${payload}`, "json");
+      const data = await env.KV.get("code:" + payload, "json");
       if (!data || !data.files || data.files.length === 0) {
         await tg(env, "sendMessage", {
           chat_id: chatId,
@@ -132,26 +160,87 @@ async function handleUpdate(update, env) {
         return;
       }
 
-      // send ALL files of the bundle, small delay between each
-      let sent = 0;
-      for (const f of data.files) {
-        const method = f.type === "video" ? "sendVideo" : "sendDocument";
-        const body = { chat_id: chatId };
-        body[f.type] = f.id;
-        const r = await tg(env, method, body);
-        const j = await r.json();
-        if (j.ok) sent++;
-        await new Promise(res => setTimeout(res, 700));
-      }
-      // failure count (silent repair for caller)
-      if (sent === 0) {
-        await tg(env, "sendMessage", {
-          chat_id: chatId,
-          text: "⚠️ Video file issue — it will be restored soon. Try again later.",
-        });
-      }
+      await deliverBundle(env, chatId, payload, data.files);
     }
   } catch (e) {
     console.error("handleUpdate error:", e.message);
   }
+}
+
+async function deliverBundle(env, chatId, code, files) {
+  const ids = [];
+  let sent = 0;
+  for (const f of files) {
+    const method = f.type === "video" ? "sendVideo" : "sendDocument";
+    const body = { chat_id: chatId };
+    body[f.type] = f.id;
+    const r = await tg(env, method, body);
+    const j = await r.json();
+    if (j.ok) {
+      sent++;
+      ids.push(j.result.message_id);
+    }
+    await sleep(700);
+  }
+
+  if (sent === 0) {
+    await tg(env, "sendMessage", {
+      chat_id: chatId,
+      text: "⚠️ Video file issue — it will be restored soon. Try again later.",
+    });
+    return;
+  }
+
+  // same notice their bot sends
+  const mins = Math.max(1, Math.round(ttl(env) / 60));
+  const notice = await tg(env, "sendMessage", {
+    chat_id: chatId,
+    text: "⚠️ Due to copyright issues, your files will be deleted within " +
+          mins + (mins === 1 ? " minute." : " minutes."),
+  });
+  const nj = await notice.json();
+  if (nj.ok) ids.push(nj.result.message_id);
+
+  const due = Math.floor(Date.now() / 1000) + ttl(env);
+  const key = "job:" + due + ":" + crypto.randomUUID().slice(0, 8);
+  await env.KV.put(key, JSON.stringify({ chat: chatId, code: code, ids: ids, due: due }));
+  console.log("scheduled deletion for " + code + " in " + ttl(env) + "s (" + ids.length + " msgs)");
+}
+
+async function runCleanup(env) {
+  const now = Math.floor(Date.now() / 1000);
+  const names = await listAll(env.KV, "job:");
+  let cleaned = 0;
+  for (const name of names) {
+    const due = parseInt(name.split(":")[1], 10);
+    if (isNaN(due) || due > now) continue;
+    const job = await env.KV.get(name, "json");
+    await env.KV.delete(name);
+    if (!job) continue;
+
+    for (const id of job.ids || []) {
+      await tg(env, "deleteMessage", { chat_id: job.chat, message_id: id });
+      await sleep(200);
+    }
+
+    if (job.code) {
+      await tg(env, "sendMessage", {
+        chat_id: job.chat,
+        text: "🗑 Previous files were deleted (copyright).\n\nTap below to get them again:",
+        reply_markup: {
+          inline_keyboard: [[{
+            text: "♻️ Click Here",
+            url: "https://t.me/" + botUser(env) + "?start=" + job.code,
+          }]],
+        },
+      });
+    }
+    cleaned++;
+  }
+  if (cleaned) console.log("cleanup: processed " + cleaned + " job(s)");
+  return cleaned;
+}
+
+function sleep(ms) {
+  return new Promise(function (res) { setTimeout(res, ms); });
 }
