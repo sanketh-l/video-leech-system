@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; background: transparent; }
+  .wrap { font-family: var(--font-sans); color: var(--foreground); padding: 0; }
+  .cap { font-size: 11.5px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted-foreground); margin: 0 0 12px 2px; font-weight: 600; }
+  svg { width: 100%; height: auto; display: block; overflow: visible; }
+  .bx { stroke-width: 1.6; }
+  .c-card { fill: var(--card); stroke: var(--border); }
+  .c-accent { fill: var(--accent-surface); stroke: var(--accent); }
+  .c-bot { fill: var(--warning-surface); stroke: var(--warning); }
+  .c-store { fill: var(--success-surface); stroke: var(--success); }
+  .c-stop { fill: var(--destructive-surface); stroke: var(--destructive); }
+  .c-mute { fill: var(--muted); stroke: var(--border); }
+  .t1 { font: 600 15px var(--font-sans); fill: var(--foreground); }
+  .t2 { font: 400 13px var(--font-sans); fill: var(--foreground); opacity: .72; }
+  .td1 { font: 600 13.5px var(--font-sans); fill: var(--foreground); }
+  .td2 { font: 400 12px var(--font-sans); fill: var(--foreground); opacity: .72; }
+  .lb { font: 600 11px var(--font-sans); fill: var(--muted-foreground); letter-spacing: .1em; text-transform: uppercase; }
+  .ln { fill: none; stroke: var(--muted-foreground); stroke-width: 1.6; opacity: .85; }
+  .dash { stroke-dasharray: 6 5; }
+  .loop { font: 600 11px var(--font-sans); fill: var(--muted-foreground); letter-spacing: .08em; }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 18px; font-size: 12px; color: var(--muted-foreground); }
+  .chip { display: inline-flex; align-items: center; gap: 7px; }
+  .dot { width: 10px; height: 10px; border-radius: 3px; border: 1.4px solid; }
+  .rules { margin-top: 16px; font-size: 13px; color: var(--muted-foreground); line-height: 1.7; }
+  .rules b { color: var(--foreground); font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <p class="cap">The mirror loop &mdash; strictly one post at a time</p>
+  <svg id="main" viewBox="0 0 1180 1320" role="img" aria-label="Mirror workflow flowchart"></svg>
+  <p class="cap" style="margin-top: 30px">What a stranger sees when they tap our link</p>
+  <svg id="user" viewBox="0 0 1180 270" role="img" aria-label="Viewer workflow flowchart"></svg>
+  <div class="legend">
+    <span class="chip"><i class="dot" style="background: var(--accent-surface); border-color: var(--accent)"></i>scheduler</span>
+    <span class="chip"><i class="dot" style="background: var(--card); border-color: var(--border)"></i>your account / data</span>
+    <span class="chip"><i class="dot" style="background: var(--warning-surface); border-color: var(--warning)"></i>their bot</span>
+    <span class="chip"><i class="dot" style="background: var(--success-surface); border-color: var(--success)"></i>our storage + worker</span>
+    <span class="chip"><i class="dot" style="background: var(--muted); border-color: var(--border)"></i>decision</span>
+    <span class="chip"><i class="dot" style="background: var(--destructive-surface); border-color: var(--destructive)"></i>stops the run</span>
+  </div>
+  <div class="rules">
+    <b>One click per post.</b> The next request is only sent after this post is stored, recorded and posted.<br>
+    <b>Silence means overload.</b> No files within ~20&nbsp;s &rarr; the run aborts instead of hammering their bot.<br>
+    <b>Nothing sits between us.</b> Videos never touch a disk &mdash; storage and posters are pointer messages on Telegram.
+  </div>
+</div>
+<script>
+const NS = "http://www.w3.org/2000/svg";
+function el(n, a, parent) {
+  const e = document.createElementNS(NS, n);
+  for (const k in a) e.setAttribute(k, a[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function defs(svg) {
+  const d = el("defs", {}, svg);
+  const m = el("marker", { id: "ah", viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse" }, d);
+  el("path", { d: "M0,0 L10,5 L0,10 z", fill: "var(--muted-foreground)" }, m);
+}
+function box(svg, o) {
+  const g = el("g", {}, svg);
+  el("rect", { x: o.x, y: o.y, width: o.w, height: o.h, rx: 14, class: "bx " + o.c }, g);
+  const n = o.l.length;
+  const lh = o.lh || 19;
+  const top = o.y + o.h / 2 - ((n - 1) * lh) / 2 + 5;
+  o.l.forEach(function (line, i) {
+    const t = el("text", { x: o.x + o.w / 2, y: top + i * lh, "text-anchor": "middle", class: i === 0 ? "t1" : "t2" }, g);
+    t.textContent = line;
+  });
+  return g;
+}
+function dia(svg, o) {
+  const g = el("g", {}, svg);
+  const p = [o.cx, o.cy - o.ry, o.cx + o.rx, o.cy, o.cx, o.cy + o.ry, o.cx - o.rx, o.cy].join(" ");
+  el("polygon", { points: p, class: "bx c-mute" }, g);
+  const n = o.l.length;
+  const top = o.cy - ((n - 1) * 17) / 2 + 4;
+  o.l.forEach(function (line, i) {
+    const t = el("text", { x: o.cx, y: top + i * 17, "text-anchor": "middle", class: i === 0 ? "td1" : "td2" }, g);
+    t.textContent = line;
+  });
+  return g;
+}
+function path(svg, d, opts) {
+  opts = opts || {};
+  const a = { d: d, class: "ln" + (opts.dash ? " dash" : "") };
+  if (!opts.noHead) a["marker-end"] = "url(#ah)";
+  el("path", a, svg);
+}
+function label(svg, x, y, txt, extra) {
+  const t = el("text", Object.assign({ x: x, y: y, class: "lb" }, extra || {}), svg);
+  t.textContent = txt;
+  return t;
+}
+function drawMain() {
+  const svg = document.getElementById("main");
+  defs(svg);
+  box(svg, { x: 300, y: 18, w: 400, h: 58, c: "c-accent", l: ["GitHub Actions scheduler", "every 30 minutes"] });
+  box(svg, { x: 300, y: 108, w: 400, h: 58, c: "c-card", l: ["Read their channel", "newest post id"] });
+  dia(svg, { cx: 500, cy: 243, rx: 172, ry: 54, l: ["any post newer", "than our cursor?"] });
+  box(svg, { x: 300, y: 318, w: 400, h: 78, c: "c-card", l: ["Take the OLDEST unseen post", "code · poster · title"] });
+  dia(svg, { cx: 500, cy: 472, rx: 172, ry: 54, l: ["code already in", "our storage?"] });
+  box(svg, { x: 300, y: 548, w: 400, h: 58, c: "c-bot", l: ["Send ONE click:  /start <code>"] });
+  box(svg, { x: 300, y: 636, w: 400, h: 70, c: "c-bot", l: ["Wait for their bot", "files land in 5-10 s when it is healthy"] });
+  dia(svg, { cx: 500, cy: 782, rx: 172, ry: 54, l: ["files arrived?"] });
+  box(svg, { x: 300, y: 858, w: 400, h: 78, c: "c-store", l: ["Copy every video / GIF into", "OUR storage channel (caption = code)"] });
+  box(svg, { x: 300, y: 966, w: 400, h: 70, c: "c-store", l: ["Our bot sees that post", "Worker saves the file_ids under the code"] });
+  box(svg, { x: 300, y: 1066, w: 400, h: 78, c: "c-accent", l: ["Post poster + title + OUR link", "into the posters channel"] });
+  box(svg, { x: 300, y: 1174, w: 400, h: 62, c: "c-card", l: ["Mark done · move the cursor"] });
+  box(svg, { x: 768, y: 203, w: 392, h: 80, c: "c-mute", l: ["END RUN - nothing new", "wait for the next 30-min tick"] });
+  box(svg, { x: 768, y: 427, w: 392, h: 92, c: "c-mute", l: ["SKIP this post", "already mirrored, no click sent", "back to step 3 for the next one"] });
+  box(svg, { x: 768, y: 730, w: 392, h: 100, c: "c-stop", l: ["ABORT RUN - their bot is overloaded", "nothing in ~20 s is a red flag,", "so we stop instead of flooding it"] });
+  path(svg, "M500,76 V106");
+  path(svg, "M500,166 V187");
+  path(svg, "M500,297 V316");
+  label(svg, 512, 311, "yes");
+  path(svg, "M672,243 H766");
+  label(svg, 690, 235, "no");
+  path(svg, "M500,396 V416");
+  path(svg, "M500,526 V546");
+  label(svg, 512, 541, "no");
+  path(svg, "M672,472 H766");
+  label(svg, 690, 464, "yes");
+  path(svg, "M500,606 V634");
+  path(svg, "M500,706 V726");
+  path(svg, "M500,836 V856");
+  label(svg, 512, 851, "yes");
+  path(svg, "M672,782 H766");
+  label(svg, 682, 774, "silence");
+  path(svg, "M500,936 V964");
+  path(svg, "M500,1036 V1064");
+  path(svg, "M500,1144 V1172");
+  path(svg, "M500,1236 V1286 H168 V360 H296");
+  el("text", { x: 0, y: 0, transform: "translate(186, 830) rotate(-90)", class: "loop", "text-anchor": "middle" }, svg).textContent = "next post - only after this one is fully finished";
+  label(svg, 268, 296, "one at a time");
+}
+function drawUser() {
+  const svg = document.getElementById("user");
+  defs(svg);
+  box(svg, { x: 8, y: 58, w: 276, h: 104, c: "c-card", l: ["Someone taps", "t.me/samvidsbot?start=CODE", "in your channel"], lh: 18 });
+  box(svg, { x: 334, y: 58, w: 264, h: 104, c: "c-store", l: ["Worker looks the code up", "in KV - gets the file_ids", "recorded from storage"], lh: 18 });
+  box(svg, { x: 648, y: 58, w: 246, h: 104, c: "c-bot", l: ["Bot API sends each file", "straight into that chat", "no copy, no upload"], lh: 18 });
+  box(svg, { x: 948, y: 58, w: 216, h: 104, c: "c-mute", l: ["10 min later: cron", "deletes them and sends", "the Click Here button"], lh: 18 });
+  path(svg, "M284,110 H330");
+  path(svg, "M598,110 H644");
+  path(svg, "M894,110 H944");
+  path(svg, "M1056,162 V216 H141 V166", { dash: true });
+  label(svg, 520, 214, "tap again - same loop, nothing new is ever stored twice");
+}
+drawMain();
+drawUser();
+</script>
+</body>
+</html>

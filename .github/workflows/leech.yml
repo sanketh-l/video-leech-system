@@ -40,5 +40,5 @@ jobs:
           OWNER_USER_ID: ${{ secrets.OWNER_USER_ID }}
           SESSION_STRING: ${{ secrets.SESSION_STRING }}
           WORKER_ADMIN_TOKEN: ${{ secrets.WORKER_ADMIN_TOKEN }}
-          MAX_POSTS_PER_RUN: "30"
+          MAX_POSTS_PER_RUN: "5"
         run: python leech.py

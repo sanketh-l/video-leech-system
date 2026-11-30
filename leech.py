@@ -40,12 +40,12 @@ OUR_BOT_USERNAME = "samvidsbot"
 TMP = os.path.join(PROJECT_DIR, "tmp")
 
 MAX_POSTS_PER_RUN = int(os.environ.get("MAX_POSTS_PER_RUN")
-                        or ENV.get("MAX_POSTS_PER_RUN", "30"))  # posts per run
-PAUSE_MIN, PAUSE_MAX = 6, 12    # between posts (gentle: avoids Telegram floods)
-REPLY_TIMEOUT = 55              # their newer bot stays quiet ~40s before it answers
-QUIET_AFTER_VIDEO = 14          # bundles keep trickling in for a while
+                        or ENV.get("MAX_POSTS_PER_RUN", "5"))  # posts per run
+PAUSE_MIN, PAUSE_MAX = 8, 14    # gap between one finished post and the next click
+REPLY_TIMEOUT = 20              # their bot answers in 5-10 s when it is healthy
+QUIET_AFTER_VIDEO = 10          # stop once the bundle has gone quiet
 RETRY_OLD = os.environ.get("RETRY_OLD", "0") == "1"  # off: new posts only
-TOTAL_CAP = 150                 # one code can carry 80+ files
+TOTAL_CAP = 240                 # one code can legitimately carry 80+ files
 
 LINK_RE = re.compile(r"t\.me/([A-Za-z0-9_]+)\?start=([A-Za-z0-9_\-]+)")
 
@@ -299,11 +299,8 @@ async def process_group(client, p, code):
             return 0, "no-bot"
         their_bot = await client.get_entity(p["bots"][0])
         sink = lambda m: copy_one(client, m, code)
+        # exactly one click per post — a second request is what overloads their bot
         videos, status, unstored = await request_code(client, their_bot, code, sink)
-        if status == "nag":
-            log("      asking once more (3 s)...")
-            await asyncio.sleep(3)
-            videos, status, unstored = await request_code(client, their_bot, code, sink)
     if not videos:
         return 0, status
 
@@ -394,9 +391,8 @@ async def main():
         try:
             n, status = await process_group(client, p, code)
             if not n and status == "empty":
-                log("      silence — one more try (4 s)...")
-                await asyncio.sleep(4)
-                n, status = await process_group(client, p, code)
+                log("      their bot said nothing — stopping here (no repeated clicks)")
+                stop, advance = True, False
             total += n
             if n:
                 refuse_streak = 0
@@ -409,8 +405,8 @@ async def main():
                     retry_set.add(pid)      # their bot may hand it out later
                 if status == "refused":
                     refuse_streak += 1
-                    if refuse_streak >= 25:
-                        log("      refused 25 times in a row — pausing this run")
+                    if refuse_streak >= 3:
+                        log("      refused 3 times in a row — this bot is struggling, ending the run")
                         stop, advance = True, False
         except FloodWaitError as e:
             log(f"      FloodWait {flood_seconds(e)}s — stopping this run")
