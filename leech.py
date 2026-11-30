@@ -180,8 +180,8 @@ async def fetch_since(client, peer, baseline, seen):
     return out
 
 
-async def request_code(client, peer, code):
-    """Send ONE /start and collect every video their bot sends back."""
+async def request_code(client, peer, code, sink=None):
+    """Send ONE /start and grab every video the instant their bot sends it."""
     baseline = await newest_id(client, peer)
     try:
         await client.send_message(peer, f"/start {code}")
@@ -192,7 +192,7 @@ async def request_code(client, peer, code):
     log(f"      clicked /start {code[:22]}...")
 
     t0 = time.time()
-    seen, videos, saw_text = set(), [], False
+    seen, videos, saw_text, unstored = set(), [], False, []
     last_video = 0.0
     while time.time() - t0 < TOTAL_CAP:
         await asyncio.sleep(2)
@@ -201,7 +201,11 @@ async def request_code(client, peer, code):
                 videos.append(m)
                 last_video = time.time()
                 mb = m.media.document.size / 1e6
-                log(f"      <- video {len(videos)} ({mb:.1f} MB)")
+                if sink is not None and await sink(m):
+                    log(f"      <- video {len(videos)} ({mb:.1f} MB) — stored")
+                else:
+                    unstored.append(m)
+                    log(f"      <- video {len(videos)} ({mb:.1f} MB)")
             elif not m.media:
                 text = text_of(m)
                 if text.startswith("/start"):
@@ -212,14 +216,30 @@ async def request_code(client, peer, code):
                 if kind == "other" and has_external_button(m):
                     kind = "redirect"
                 if kind in ("nag", "store", "gate", "redirect") and not videos:
-                    return [], kind
+                    return [], kind, []
         if videos and time.time() - last_video >= QUIET_AFTER_VIDEO:
             break
         if not videos and time.time() - t0 >= REPLY_TIMEOUT:
             break
     if videos:
-        return videos, "ok"
-    return [], ("refused" if saw_text else "empty")
+        return videos, "ok", unstored
+    return [], ("refused" if saw_text else "empty"), []
+
+
+async def copy_one(client, msg, code):
+    """Copy one video into storage the moment it lands. Never waits for a batch."""
+    for _ in range(2):
+        try:
+            await client.send_file(STORAGE_CHANNEL_ID, msg.media, caption=code,
+                                   supports_streaming=True)
+            return True
+        except FloodWaitError as e:
+            log(f"      FloodWait {flood_seconds(e)}s — retrying instant copy")
+            await asyncio.sleep(flood_pause(e))
+        except Exception as e:
+            log(f"      instant copy error: {type(e).__name__}: {e}")
+            await asyncio.sleep(2)
+    return False
 
 
 async def store_videos(client, videos, code):
@@ -246,22 +266,26 @@ async def process_group(client, p, code):
     """One post: get videos -> storage -> public. Returns (count, status)."""
     videos = [m for m in p["direct_docs"] if is_video_doc(m.media)]
     status = "direct"
+    unstored = list(videos)
     if videos:
         log("      video already in the post — no click needed")
     else:
         if not p["bots"]:
             return 0, "no-bot"
         their_bot = await client.get_entity(p["bots"][0])
-        videos, status = await request_code(client, their_bot, code)
+        sink = lambda m: copy_one(client, m, code)
+        videos, status, unstored = await request_code(client, their_bot, code, sink)
         if status == "nag":
             log("      asking once more (3 s)...")
             await asyncio.sleep(3)
-            videos, status = await request_code(client, their_bot, code)
+            videos, status, unstored = await request_code(client, their_bot, code, sink)
     if not videos:
         return 0, status
 
-    stored = await store_videos(client, videos, code)
-    log(f"      {stored} video(s) in storage — Worker records file_id(s) online")
+    if unstored:
+        log(f"      {len(unstored)} video(s) missed the instant copy — catching up")
+        await store_videos(client, unstored, code)
+    log(f"      {len(videos)} video(s) in storage — Worker records file_id(s) online")
 
     cap = our_caption(p["text"], code)
     paths = []
