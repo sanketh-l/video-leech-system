@@ -36,8 +36,8 @@ TMP = os.path.join(PROJECT_DIR, "tmp")
 
 SCAN_LIMIT = 25
 MAX_POSTS_PER_RUN = int(ENV.get("MAX_POSTS_PER_RUN", "15"))
-PAUSE_MIN, PAUSE_MAX = 35, 65        # seconds between clicks
-VIDEO_COLLECT_GRACE = 8              # seconds to wait for extra distinct videos
+PAUSE_MIN, PAUSE_MAX = 3, 6          # seconds between clicks (fast mode)
+VIDEO_COLLECT_GRACE = 5              # seconds to wait for extra distinct videos
 
 LINK_RE = re.compile(r"t\.me/([A-Za-z0-9_]+)\?start=([A-Za-z0-9_\-]+)")
 VERIFY_HINTS = ("ᴠᴇʀɪғʏ", "verify", "ᴀʀᴏʟɪɴᴋ", "aralink", "ᴠᴇʀɪғɪᴄᴀᴛɪᴏɴ")
