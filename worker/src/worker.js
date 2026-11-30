@@ -29,6 +29,36 @@ export default {
       });
     }
 
+    // one-shot maintenance: wipe every code -> files mapping
+    if (url.pathname === "/admin/purge") {
+      if (env.WEBHOOK_SECRET && request.headers.get("X-Admin-Token") !== env.WEBHOOK_SECRET) {
+        return new Response("forbidden", { status: 403 });
+      }
+      const names = [];
+      let cursor = undefined;
+      do {
+        const page = await env.KV.list(cursor ? { cursor } : {});
+        names.push(...page.keys.map(k => k.name));
+        cursor = page.list_complete ? undefined : page.cursor;
+      } while (cursor);
+      for (const name of names) await env.KV.delete(name);
+      return new Response(JSON.stringify({ deleted: names.length }), {
+        status: 200, headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    // inspect what the bot will send for a code (admin only)
+    if (url.pathname === "/admin/code") {
+      if (env.WEBHOOK_SECRET && request.headers.get("X-Admin-Token") !== env.WEBHOOK_SECRET) {
+        return new Response("forbidden", { status: 403 });
+      }
+      const code = url.searchParams.get("c") || "";
+      const data = await env.KV.get(`code:${code}`, "json");
+      return new Response(JSON.stringify(data || { files: [] }), {
+        status: 200, headers: { "Content-Type": "application/json" },
+      });
+    }
+
     if (url.pathname === "/webhook" && request.method === "POST") {
       // verify secret header
       if (env.WEBHOOK_SECRET &&
