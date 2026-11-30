@@ -48,6 +48,11 @@ TOTAL_CAP = 30                  # hard ceiling per code
 LINK_RE = re.compile(r"t\.me/([A-Za-z0-9_]+)\?start=([A-Za-z0-9_\-]+)")
 
 
+def flood_seconds(e):
+    """Telethon puts the wait in .seconds on new versions, .value on old ones."""
+    return getattr(e, "seconds", None) or getattr(e, "value", None) or 30
+
+
 def is_video_doc(media):
     if isinstance(media, MessageMediaDocument):
         doc = media.document
@@ -173,8 +178,8 @@ async def request_code(client, peer, code):
     try:
         await client.send_message(peer, f"/start {code}")
     except FloodWaitError as e:
-        log(f"      FloodWait {e.value}s — waiting")
-        await asyncio.sleep(e.value + 3)
+        log(f"      FloodWait {flood_seconds(e)}s — waiting")
+        await asyncio.sleep(flood_seconds(e) + 3)
         await client.send_message(peer, f"/start {code}")
     log(f"      clicked /start {code[:22]}...")
 
@@ -219,8 +224,8 @@ async def store_videos(client, videos, code):
             stored += 1
             log(f"      video {i}: copied to storage OK")
         except FloodWaitError as e:
-            log(f"      FloodWait {e.value}s — retrying video {i}")
-            await asyncio.sleep(e.value + 3)
+            log(f"      FloodWait {flood_seconds(e)}s — retrying video {i}")
+            await asyncio.sleep(flood_seconds(e) + 3)
             await client.send_file(STORAGE_CHANNEL_ID, v.media, caption=code,
                                    supports_streaming=True)
             stored += 1
@@ -322,7 +327,7 @@ async def main():
                         log("      their bot refuses everything — pausing this run")
                         stop = True
         except FloodWaitError as e:
-            log(f"      FloodWait {e.value}s — stopping this run")
+            log(f"      FloodWait {flood_seconds(e)}s — stopping this run")
             stop, advance = True, False
         except Exception as e:
             log(f"      error on post #{pid}: {type(e).__name__}: {e}")
