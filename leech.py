@@ -1,29 +1,29 @@
-"""Video leech script — FULL MODE (gentle pacing).
+"""Video leech — fast collector (no downloads, only server-side copies).
 
-Each run:
-  1. Connect as the burner account.
-  2. Scan the last SCAN_LIMIT posts of the source channel, group albums.
-  3. Skip codes already stored (storage channel captions = state).
-  4. For each new post (max MAX_VIDEOS_PER_RUN):
-       a. If the video(s) are already IN the post → grab directly, no click.
-       b. Otherwise ONE /start click → capture the video their bot sends
-          (dedupe repeated copies), ignore "processing"/verify texts.
-       c. Download video → upload to STORAGE (caption = code).
-       d. Capture Bot-API file_id(s) via getUpdates.
-       e. Post album + title (their link replaced with OURS) → PUBLIC channel.
-  5. Random 35–65 s pause between clicks (human-like, ban-safe).
+One run:
+  1. Connect as the account in .env.local / GitHub secrets.
+  2. Read the newest 10 post groups from the source channel.
+  3. Skip codes already in the storage channel.
+  4. Per new post:
+       a. video already inside the post  -> use it (no click)
+       b. otherwise ONE /start click -> poll their bot chat every 2 s for up
+          to ~14 s and grab EVERY video it sends (bundles: up to 6).
+       c. copy each video to STORAGE server-side (caption = code) so the
+          online Worker records code -> file_id(s).
+       d. repost poster album + our link -> PUBLIC channel.
+  5. 3-6 s pause between posts.
 
-Usage:
-    python leech.py           # normal run (process up to 10-15 new posts)
+Their bot answers a *fresh* code in ~6 s. A code it already delivered once
+(auto-deleted after 10 min) answers with "Previous Message was Deleted" and
+then a store link behind a join-gate — we detect that and skip fast.
 """
 import asyncio
-import json
 import os
 import random
 import re
+import sys
 import time
 
-from telethon import events
 from telethon.errors import FloodWaitError
 from telethon.tl.types import MessageMediaDocument, MessageMediaPhoto
 
@@ -34,13 +34,13 @@ from common import (PROJECT_DIR, log, make_client, bot_api, ENV,
 OUR_BOT_USERNAME = "samvidsbot"
 TMP = os.path.join(PROJECT_DIR, "tmp")
 
-SCAN_LIMIT = 25
-MAX_POSTS_PER_RUN = int(ENV.get("MAX_POSTS_PER_RUN", "15"))
-PAUSE_MIN, PAUSE_MAX = 3, 6          # seconds between clicks (fast mode)
-VIDEO_COLLECT_GRACE = 5              # seconds to wait for extra distinct videos
+MAX_POSTS_PER_RUN = int(ENV.get("MAX_POSTS_PER_RUN", "10"))
+PAUSE_MIN, PAUSE_MAX = 3, 6     # between posts
+REPLY_TIMEOUT = 14              # max wait for their bot's first reaction
+QUIET_AFTER_VIDEO = 4           # keep listening this long after the last video
+TOTAL_CAP = 30                  # hard ceiling per code
 
 LINK_RE = re.compile(r"t\.me/([A-Za-z0-9_]+)\?start=([A-Za-z0-9_\-]+)")
-VERIFY_HINTS = ("ᴠᴇʀɪғʏ", "verify", "ᴀʀᴏʟɪɴᴋ", "aralink", "ᴠᴇʀɪғɪᴄᴀᴛɪᴏɴ")
 
 
 def is_video_doc(media):
@@ -55,30 +55,53 @@ def text_of(msg):
     return (msg.raw_text or "") if msg else ""
 
 
+def classify(text):
+    """What kind of reply is this?"""
+    if not text:
+        return "other"
+    t = text.lower()
+    if "ᴘʀᴇᴠɪᴏᴜs" in text or "previous message" in t:
+        return "nag"          # "Previous Message was Deleted"
+    if "here is your link" in t:
+        return "store"        # points at their file-store bot (join gate)
+    if "join now" in t or "ᴠᴇʀɪғʏ" in text or "verify" in t:
+        return "gate"
+    return "other"            # "Fuck off...", copyright notice, etc.
+
+
+STATUS_TEXT = {
+    "nag": "their bot: previous delivery expired (nag screen)",
+    "store": "their bot: store link instead (needs joining their promo channel)",
+    "gate": "their bot: join/verify gate",
+    "empty": "no reply from their bot",
+    "no-bot": "no link in the post",
+}
+
+
 async def known_codes(client):
     """Codes already in the storage channel = already processed."""
     seen = set()
-    async for m in client.iter_messages(STORAGE_CHANNEL_ID, limit=300):
+    async for m in client.iter_messages(STORAGE_CHANNEL_ID, limit=400):
         cap = text_of(m).strip()
         if cap and " " not in cap:
             seen.add(cap)
     return seen
 
 
-async def scan_source(client):
-    """Return list of post-groups (oldest→newest) from the source channel."""
+async def scan_source(client, max_posts=MAX_POSTS_PER_RUN):
+    """Newest max_posts post groups (albums + singles), ascending by id."""
     src = await client.get_entity(SOURCE_CHANNEL_ID)
     albums, singles = {}, []
-    count = 0
-    async for m in client.iter_messages(src, limit=SCAN_LIMIT):
-        count += 1
+    async for m in client.iter_messages(src, limit=150):
         if m.grouped_id:
             albums.setdefault(m.grouped_id, []).append(m)
         else:
             singles.append([m])
+        if len(albums) + len(singles) >= max_posts + 8:
+            break
     groups = list(albums.values()) + singles
-    groups.sort(key=lambda g: max(x.id for x in g))
-    return src, groups
+    groups.sort(key=lambda g: max(x.id for x in g), reverse=True)
+    return src, sorted(groups[:max_posts], key=lambda g: max(x.id for x in g))
 
 
 def parse_group(group):
@@ -87,11 +110,10 @@ def parse_group(group):
     cap = next((m for m in group if text_of(m)), None)
     text = text_of(cap)
     links = LINK_RE.findall(text)
-    bots = sorted({b for b, _ in links})
-    codes = sorted({c for _, c in links})
     return {"post_id": max(x.id for x in group), "photos": photos,
-            "direct_docs": direct_docs, "text": text, "bots": bots,
-            "codes": codes}
+            "direct_docs": direct_docs, "text": text,
+            "bots": sorted({b for b, _ in links}),
+            "codes": sorted({c for _, c in links})}
 
 
 def our_caption(text, code):
@@ -100,85 +122,97 @@ def our_caption(text, code):
                   f"https://t.me/{OUR_BOT_USERNAME}?start={code}", text)
 
 
-async def collect_videos_from_bot(client, their_bot, code, direct_seen_ids):
-    """ONE /start click; collect DISTINCT videos (dedupe copies)."""
-    received = []
-    stop = asyncio.Event()
+async def newest_id(client, peer):
+    async for m in client.iter_messages(peer, limit=1):
+        return m.id
+    return 0
 
-    @client.on(events.NewMessage(chats=their_bot))
-    async def on_msg(event):
-        received.append(event.message)
-        m = event.message
-        if isinstance(m.media, MessageMediaDocument) and is_video_doc(m.media):
-            if m.media.document.id not in direct_seen_ids:
-                direct_seen_ids.add(m.media.document.id)
-                if len([x for x in received
-                        if isinstance(x.media, MessageMediaDocument)
-                        and is_video_doc(x.media)]) >= 1:
-                    stop.set()
-        elif not m.media and any(h in text_of(m).lower() for h in VERIFY_HINTS):
-            log(f"      ⚠️ VERIFY SCREEN detected: {text_of(m)[:60]!r}")
-            stop.set()
 
-    await client.send_message(their_bot, f"/start {code}")
-    log(f"      clicked /start {code[:20]}...")
-    try:
-        await asyncio.wait_for(stop.wait(), timeout=150)
-    except asyncio.TimeoutError:
-        log("      ❌ no video in 150s — skipping this code")
-        return []
-    await asyncio.sleep(VIDEO_COLLECT_GRACE)   # allow extra distinct copies
-    client.remove_event_handler(on_msg)
-
-    videos = [m for m in received
-              if isinstance(m.media, MessageMediaDocument) and is_video_doc(m.media)]
-    # dedupe by document id, keep first of each
-    seen, out = set(), []
-    for v in videos:
-        if v.media.document.id not in seen:
-            seen.add(v.media.document.id)
-            out.append(v)
+async def fetch_since(client, peer, baseline, seen):
+    out = []
+    async for m in client.iter_messages(peer, min_id=baseline, reverse=True):
+        if m.id not in seen:
+            seen.add(m.id)
+            out.append(m)
     return out
 
 
-# NOTE: file_id capture is NOT done here anymore. The online Cloudflare
-# Worker receives every storage channel_post via webhook and records
-# code -> [file_id] in Workers KV. No polling, no stale updates, no mismatch.
+async def request_code(client, peer, code):
+    """Send ONE /start and collect every video their bot sends back."""
+    baseline = await newest_id(client, peer)
+    try:
+        await client.send_message(peer, f"/start {code}")
+    except FloodWaitError as e:
+        log(f"      FloodWait {e.value}s — waiting")
+        await asyncio.sleep(e.value + 3)
+        await client.send_message(peer, f"/start {code}")
+    log(f"      clicked /start {code[:22]}...")
+
+    t0 = time.time()
+    seen, videos = set(), []
+    last_video = 0.0
+    while time.time() - t0 < TOTAL_CAP:
+        await asyncio.sleep(2)
+        for m in await fetch_since(client, peer, baseline, seen):
+            if is_video_doc(m.media):
+                videos.append(m)
+                last_video = time.time()
+                mb = m.media.document.size / 1e6
+                log(f"      <- video {len(videos)} ({mb:.1f} MB)")
+            elif not m.media:
+                kind = classify(text_of(m))
+                if kind in ("nag", "store", "gate") and not videos:
+                    return [], kind
+        if videos and time.time() - last_video >= QUIET_AFTER_VIDEO:
+            break
+        if not videos and time.time() - t0 >= REPLY_TIMEOUT:
+            break
+    if videos:
+        return videos, "ok"
+    return [], "empty"
 
 
-async def process_group(client, src, g, code, state):
-    """Handle ONE post group: click/grab → storage → public. Returns #videos."""
-    p = g
-    their_bot = await client.get_entity(p["bots"][0]) if p["bots"] else None
-
-    # a) videos already inside the post — no click needed
-    direct = [m for m in p["direct_docs"] if is_video_doc(m.media)]
-    videos = direct
-    if not videos and their_bot:
-        log("      no direct video — clicking their bot (1 click)")
-        videos = await collect_videos_from_bot(client, their_bot, code, state["seen_ids"])
-    if not videos:
-        alert(f"⚠️ No video for code {code[:20]} (post #{p['post_id']})")
-        return 0
-
-    # b) SERVER-SIDE COPY: re-send the received media directly to storage
-    #    (no download, no upload — instant, Telegram does the copy internally)
+async def store_videos(client, videos, code):
+    """Server-side copy into STORAGE (caption = code). No download/upload."""
+    stored = 0
     for i, v in enumerate(videos, 1):
         try:
-            await client.send_file(STORAGE_CHANNEL_ID, v.media,
-                                   caption=code, supports_streaming=True)
+            await client.send_file(STORAGE_CHANNEL_ID, v.media, caption=code,
+                                   supports_streaming=True)
+            stored += 1
+            log(f"      video {i}: copied to storage OK")
         except FloodWaitError as e:
-            log(f"      FloodWait {e.value}s — sleeping...")
-            await asyncio.sleep(e.value + 5)
-            await client.send_file(STORAGE_CHANNEL_ID, v.media,
-                                   caption=code, supports_streaming=True)
-        log(f"      video {i}: copied server-side (no download) ✅")
-        await asyncio.sleep(2)
-    # file_id capture happens automatically by the online Worker webhook
-    state.setdefault("files", {})[code] = "captured-by-worker"
-    log(f"      {len(videos)} video(s) in storage — Worker records file_id(s) online")
+            log(f"      FloodWait {e.value}s — retrying video {i}")
+            await asyncio.sleep(e.value + 3)
+            await client.send_file(STORAGE_CHANNEL_ID, v.media, caption=code,
+                                   supports_streaming=True)
+            stored += 1
+            log(f"      video {i}: copied to storage OK")
+        await asyncio.sleep(1)
+    return stored
 
-    # c) repost album + our link to the public channel
+
+async def process_group(client, p, code):
+    """One post: get videos -> storage -> public. Returns (count, status)."""
+    videos = [m for m in p["direct_docs"] if is_video_doc(m.media)]
+    status = "direct"
+    if videos:
+        log("      video already in the post — no click needed")
+    else:
+        if not p["bots"]:
+            return 0, "no-bot"
+        their_bot = await client.get_entity(p["bots"][0])
+        videos, status = await request_code(client, their_bot, code)
+        if status == "nag":
+            log("      asking once more (3 s)...")
+            await asyncio.sleep(3)
+            videos, status = await request_code(client, their_bot, code)
+    if not videos:
+        return 0, status
+
+    stored = await store_videos(client, videos, code)
+    log(f"      {stored} video(s) in storage — Worker records file_id(s) online")
+
     cap = our_caption(p["text"], code)
     paths = []
     for ph in p["photos"]:
@@ -192,8 +226,8 @@ async def process_group(client, src, g, code, state):
             os.remove(path)
         except OSError:
             pass
-    log(f"      reposted to public channel ✅ (post #{p['post_id']})")
-    return len(videos)
+    log(f"      reposted to public channel OK (post #{p['post_id']})")
+    return stored, "ok"
 
 
 async def main():
@@ -201,51 +235,51 @@ async def main():
     client = make_client()
     await client.connect()
     if not await client.is_user_authorized():
-        alert("❌ Leech: burner not logged in.")
+        alert("❌ Leech: account not logged in.")
         sys.exit(1)
     me = await client.get_me()
     log(f"Connected: {me.first_name} (id {me.id})")
 
-    state = {"seen_ids": set(), "files": {}, "offset": None}
     known = await known_codes(client)
     log(f"Already in storage: {len(known)} code(s)")
 
-    src, groups = await scan_source(client)
+    _, groups = await scan_source(client)
     new_groups = []
     for g in groups:
         p = parse_group(g)
         if p["codes"] and not (set(p["codes"]) & known):
             new_groups.append(p)
-    # oldest first, cap per run
-    new_groups = [g for g in new_groups if g["codes"]][:MAX_POSTS_PER_RUN]
-    log(f"New posts to process this run: {len(new_groups)}")
+    log(f"Latest {len(groups)} post(s); new to process: {len(new_groups)}")
 
-    done = 0
+    total, skipped = 0, []
     for i, p in enumerate(new_groups, 1):
         code = p["codes"][0]
-        log(f"\n[{i}/{len(new_groups)}] post #{p['post_id']} code {code[:25]}...")
+        log(f"\n[{i}/{len(new_groups)}] post #{p['post_id']} code {code[:26]}...")
         try:
-            n = await process_group(client, src, p, code, state)
-            done += n
+            n, status = await process_group(client, p, code)
+            total += n
+            if not n:
+                log(f"      SKIP: {STATUS_TEXT.get(status, status)}")
+                skipped.append((p["post_id"], status))
         except FloodWaitError as e:
-            log(f"      FloodWait {e.value}s — pausing run")
-            await asyncio.sleep(e.value + 10)
+            log(f"      FloodWait {e.value}s — pausing")
+            await asyncio.sleep(e.value + 5)
         except Exception as e:
-            log(f"      ⚠️ error on post #{p['post_id']}: {type(e).__name__}: {e}")
-            alert(f"⚠️ Leech error on post #{p['post_id']}: {e}")
+            log(f"      error on post #{p['post_id']}: {type(e).__name__}: {e}")
+            skipped.append((p["post_id"], f"error: {e}"))
         if i < len(new_groups):
             pause = random.randint(PAUSE_MIN, PAUSE_MAX)
-            log(f"      pausing {pause}s (human-like)...")
+            log(f"      pausing {pause}s...")
             await asyncio.sleep(pause)
 
-    log(f"\n=== RUN COMPLETE === {len(new_groups)} posts, {done} video(s) processed")
-    if new_groups:
-        bot_api("sendMessage", {
-            "chat_id": OWNER_USER_ID,
-            "text": f"✅ Leech run: {len(new_groups)} posts, {done} videos stored & reposted."})
+    log(f"\n=== RUN COMPLETE === {len(new_groups)} post(s), {total} video(s) stored")
+    if skipped:
+        lines = [f"• #{pid}: {STATUS_TEXT.get(st, st)}" for pid, st in skipped]
+        alert("⚠️ Leech run finished with skips:\n" + "\n".join(lines))
+    elif new_groups:
+        alert(f"✅ Leech: {len(new_groups)} post(s), {total} video(s) stored & reposted.")
     await client.disconnect()
 
 
-import sys
 if __name__ == "__main__":
     asyncio.run(main())
