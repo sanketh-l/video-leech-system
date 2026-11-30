@@ -44,6 +44,7 @@ MAX_POSTS_PER_RUN = int(os.environ.get("MAX_POSTS_PER_RUN")
 PAUSE_MIN, PAUSE_MAX = 6, 12    # between posts (gentle: avoids Telegram floods)
 REPLY_TIMEOUT = 14              # max wait for their bot's first reaction
 QUIET_AFTER_VIDEO = 4           # keep listening this long after the last video
+RETRY_OLD = os.environ.get("RETRY_OLD", "0") == "1"  # off: new posts only
 TOTAL_CAP = 30                  # hard ceiling per code
 
 LINK_RE = re.compile(r"t\.me/([A-Za-z0-9_]+)\?start=([A-Za-z0-9_\-]+)")
@@ -404,7 +405,7 @@ async def main():
             else:
                 log(f"      SKIP: {STATUS_TEXT.get(status, status)}")
                 skipped.append((pid, status))
-                if status in ("refused", "empty"):
+                if RETRY_OLD and status in ("refused", "empty"):
                     retry_set.add(pid)      # their bot may hand it out later
                 if status == "refused":
                     refuse_streak += 1

@@ -3,7 +3,11 @@ name: video-leech
 on:
   workflow_dispatch:      # manual/API trigger
   schedule:
-    - cron: "13 */6 * * *"   # every 6 hours — continues the mirror, new posts only
+    - cron: "*/15 * * * *"   # every 15 min — grabs new posts within minutes
+
+concurrency:
+  group: leech
+  cancel-in-progress: false
 
 jobs:
   leech:
@@ -15,6 +19,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - name: Cache pip
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ hashFiles('requirements.txt') }}
 
       - name: Install dependencies
         run: pip install -r requirements.txt
