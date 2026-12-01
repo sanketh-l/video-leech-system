@@ -7,6 +7,10 @@ on:
         description: "Plan only - never click their bot"
         type: boolean
         default: false
+      max_posts:
+        description: "How many posts this run may copy (default 40)"
+        type: string
+        default: "40"
   schedule:
     - cron: "*/30 * * * *"   # every 30 min (free Actions minutes cap it)
 
@@ -53,7 +57,7 @@ jobs:
           SESSION_STRING_2: ${{ secrets.SESSION_STRING_2 }}
           ACCOUNT: ${{ vars.LEECH_ACCOUNT || '1' }}
           WORKER_ADMIN_TOKEN: ${{ secrets.WORKER_ADMIN_TOKEN }}
-          MAX_POSTS_PER_RUN: "40"
+          MAX_POSTS_PER_RUN: ${{ inputs.max_posts || '40' }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '1' || '0' }}
         run: python leech.py
 
