@@ -7,11 +7,9 @@ on:
         description: "Plan only - never click their bot"
         type: boolean
         default: false
-  # schedule temporarily off while their bot cools down; uncomment to resume.
-  # Every 2 hours (not 30 min) and 2 posts per run: a single account must never
-  # look like a scraper to their bot again.
+  # schedule is off only while their bot is out of reach; uncomment to resume
   # schedule:
-  #   - cron: "0 */2 * * *"
+  #   - cron: "*/30 * * * *"   # every 30 min (free Actions minutes cap it)
 
 concurrency:
   group: leech
@@ -48,6 +46,6 @@ jobs:
           OWNER_USER_ID: ${{ secrets.OWNER_USER_ID }}
           SESSION_STRING: ${{ secrets.SESSION_STRING }}
           WORKER_ADMIN_TOKEN: ${{ secrets.WORKER_ADMIN_TOKEN }}
-          MAX_POSTS_PER_RUN: "2"
+          MAX_POSTS_PER_RUN: "5"
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '1' || '0' }}
         run: python leech.py
