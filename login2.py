@@ -29,8 +29,8 @@ async def main():
     client = TelegramClient(SESSION_FILE, API_ID, API_HASH)
     await client.connect()
     if not await client.is_user_authorized():
-        print("waiting for QR scan (refreshes every 30 s, up to 10 min)...", flush=True)
-        for attempt in range(20):
+        print("waiting for QR scan (refreshes every 30 s, up to 30 min)...", flush=True)
+        for attempt in range(60):
             try:
                 qr = await client.qr_login()
                 save_qr(qr.url)
@@ -42,7 +42,7 @@ async def main():
             except asyncio.TimeoutError:
                 print(f"qr {attempt + 1} not scanned, refreshing", flush=True)
         else:
-            sys.exit("gave up — no scan in 10 min")
+            sys.exit("gave up — no scan in 30 min")
     me = await client.get_me()
     if me is None:
         sys.exit("authorised but get_me returned nothing")

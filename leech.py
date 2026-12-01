@@ -22,6 +22,7 @@ Their bot answers a *fresh* code in ~6 s. A code it already delivered once
 then a store link behind a join-gate — we detect that and skip fast.
 """
 import asyncio
+import json
 import os
 import random
 import re
@@ -50,6 +51,45 @@ DRY_RUN_FROM = int(os.environ.get("DRY_RUN_FROM") or 0)  # plan as if the cursor
 TOTAL_CAP = 240                 # one code can legitimately carry 80+ files
 
 LINK_RE = re.compile(r"t\.me/([A-Za-z0-9_]+)\?start=([A-Za-z0-9_\-]+)")
+
+# ---------------------------------------------------------------- cooldown gate
+# If their bot answers nothing, we must NOT try again on the next tick: that is
+# how an account starts looking like a scraper. Each silence buys a longer quiet
+# period (3 h -> 6 h -> 12 h -> 24 h), reset the moment a post succeeds. The state
+# lives in state/gate.json because every run is a fresh GitHub runner.
+GATE_PATH = os.path.join(PROJECT_DIR, "state", "gate.json")
+COOL_HOURS = [0, 3, 6, 12, 24]
+
+
+def gate_read():
+    try:
+        with open(GATE_PATH, "r", encoding="utf-8") as f:
+            g = json.load(f)
+        return int(g.get("streak", 0)), int(g.get("until", 0))
+    except Exception:
+        return 0, 0
+
+
+def gate_write(streak, until):
+    os.makedirs(os.path.dirname(GATE_PATH), exist_ok=True)
+    payload = {"streak": streak, "until": until,
+               "updated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    with open(GATE_PATH, "w", encoding="utf-8") as f:
+        json.dump(payload, f)
+        f.write("\n")
+    when = time.strftime("%H:%M UTC", time.gmtime(until)) if until else "—"
+    log(f"      gate: streak={streak} quiet-until={when}")
+
+
+def gate_ok():
+    if any(gate_read()):
+        gate_write(0, 0)
+
+
+def gate_fail():
+    streak, _ = gate_read()
+    streak = min(streak + 1, len(COOL_HOURS) - 1)
+    gate_write(streak, int(time.time()) + COOL_HOURS[streak] * 3600)
 
 
 def flood_seconds(e):
@@ -341,6 +381,13 @@ async def main():
     me = await client.get_me()
     log(f"Connected: {me.first_name} (id {me.id})")
 
+    streak, until = gate_read()
+    if until and time.time() < until:
+        log(f"Cooling down until {time.strftime('%Y-%m-%d %H:%M', time.gmtime(until))} "
+            f"after {streak} silent run(s) — their bot gets no request this run")
+        await client.disconnect()
+        return
+
     known = await known_codes(client)
     cursor = DRY_RUN_FROM if (DRY_RUN and DRY_RUN_FROM) else get_cursor()
     where = f"after post #{cursor}" if cursor else "start of their channel"
@@ -417,10 +464,12 @@ async def main():
             n, status = await process_group(client, p, code)
             if not n and status == "empty":
                 log("      their bot said nothing — stopping here (no repeated clicks)")
+                gate_fail()
                 stop, advance = True, False
             total += n
             if n:
                 refuse_streak = 0
+                gate_ok()
                 known.add(code)
                 retry_set.discard(pid)
             else:

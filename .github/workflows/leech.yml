@@ -7,9 +7,8 @@ on:
         description: "Plan only - never click their bot"
         type: boolean
         default: false
-  # schedule is off only while their bot is out of reach; uncomment to resume
-  # schedule:
-  #   - cron: "*/30 * * * *"   # every 30 min (free Actions minutes cap it)
+  schedule:
+    - cron: "*/30 * * * *"   # every 30 min (free Actions minutes cap it)
 
 concurrency:
   group: leech
@@ -19,8 +18,12 @@ jobs:
   leech:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    permissions:
+      contents: write   # only to remember the cooldown in state/gate.json
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
@@ -53,3 +56,15 @@ jobs:
           MAX_POSTS_PER_RUN: "40"
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '1' || '0' }}
         run: python leech.py
+
+      - name: Remember cooldown
+        if: always()
+        run: |
+          if [ -n "$(git status --porcelain state/gate.json 2>/dev/null)" ]; then
+            git config user.name "leech-bot"
+            git config user.email "leech-bot@users.noreply.github.com"
+            git add state/gate.json
+            git commit -m "gate: cooldown after a silent run"
+            git pull --rebase --autostash
+            git push
+          fi
