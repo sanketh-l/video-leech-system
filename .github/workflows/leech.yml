@@ -12,8 +12,7 @@ on:
         type: string
         default: "40"
   schedule:
-    # re-registered 2026-12-01 so GitHub picks the cron up again
-    - cron: "*/30 * * * *"   # every 30 min (free Actions minutes cap it)
+    - cron: "0,30 * * * *"   # every 30 min (free Actions minutes cap it)
 
 concurrency:
   group: leech
