@@ -9,7 +9,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 ENV_PATH = os.path.join(PROJECT_DIR, ".env.local")
-SESSION_NAME = os.path.join(PROJECT_DIR, "burner")
+
 
 
 def load_env(path=ENV_PATH):
@@ -34,14 +34,29 @@ ENV = load_env()
 def _cfg(key):
     return os.environ.get(key) or ENV.get(key)
 
-API_ID = int(_cfg("TELEGRAM_API_ID"))
-API_HASH = _cfg("TELEGRAM_API_HASH")
+# Which Telegram account does the clicking: "1" = original, "2" = the spare.
+# Switch on GitHub with the repo variable LEECH_ACCOUNT — no code change needed.
+ACCOUNT = str(_cfg("ACCOUNT") or "1").strip() or "1"
+_SUF = "" if ACCOUNT == "1" else "_" + ACCOUNT
+
+
+def _acct(key):
+    """Account-scoped secret: TELEGRAM_API_ID / TELEGRAM_API_ID_2 ..."""
+    val = _cfg(key + _SUF)
+    if not val:
+        raise SystemExit(f"{key}{_SUF} is missing — account {ACCOUNT} is not configured")
+    return val
+
+
+API_ID = int(_acct("TELEGRAM_API_ID"))
+API_HASH = _acct("TELEGRAM_API_HASH")
 BOT_TOKEN = _cfg("BOT_TOKEN")
 SOURCE_CHANNEL_ID = int(_cfg("SOURCE_CHANNEL_ID"))
 STORAGE_CHANNEL_ID = int(_cfg("STORAGE_CHANNEL_ID"))
 PUBLIC_CHANNEL_ID = int(_cfg("PUBLIC_CHANNEL_ID"))
 OWNER_USER_ID = int(_cfg("OWNER_USER_ID"))
-SESSION_STRING = _cfg("SESSION_STRING")  # portable session for GitHub Actions
+SESSION_STRING = _cfg("SESSION_STRING" + _SUF)  # portable session for GitHub Actions
+SESSION_NAME = os.path.join(PROJECT_DIR, "burner" + ("" if ACCOUNT == "1" else ACCOUNT))
 WORKER_URL = _cfg("WORKER_URL") or "https://video-leech-bot.sanketh700.workers.dev"
 
 

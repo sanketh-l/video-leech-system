@@ -45,6 +45,10 @@ jobs:
           PUBLIC_CHANNEL_ID: ${{ secrets.PUBLIC_CHANNEL_ID }}
           OWNER_USER_ID: ${{ secrets.OWNER_USER_ID }}
           SESSION_STRING: ${{ secrets.SESSION_STRING }}
+          TELEGRAM_API_ID_2: ${{ secrets.TELEGRAM_API_ID_2 }}
+          TELEGRAM_API_HASH_2: ${{ secrets.TELEGRAM_API_HASH_2 }}
+          SESSION_STRING_2: ${{ secrets.SESSION_STRING_2 }}
+          ACCOUNT: ${{ vars.LEECH_ACCOUNT || '1' }}
           WORKER_ADMIN_TOKEN: ${{ secrets.WORKER_ADMIN_TOKEN }}
           MAX_POSTS_PER_RUN: "40"
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '1' || '0' }}
