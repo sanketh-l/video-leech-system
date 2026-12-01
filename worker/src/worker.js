@@ -124,7 +124,7 @@ async function maybeDispatch(env, force) {
       return { skipped: "off-tick" };
     }
     const last = parseInt(await env.KV.get("meta:last_dispatch"), 10) || 0;
-    if (now - last < (DISPATCH_EVERY_MIN - 5) * 60 * 1000) {
+    if (now - last < 6 * 60 * 1000) {
       return { skipped: "dispatched-recently" };
     }
   }

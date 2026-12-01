@@ -213,6 +213,15 @@ async def scan_source(client, cursor=0, max_posts=MAX_POSTS_PER_RUN):
     return src, groups[:max_posts]
 
 
+def group_age_hours(group):
+    """How old the post is — a code only stays worth retrying while it is fresh."""
+    try:
+        newest = max(m.date.timestamp() for m in group if getattr(m, "date", None))
+    except ValueError:
+        return 99.0
+    return (time.time() - newest) / 3600.0
+
+
 def parse_group(group):
     photos = [m for m in group if isinstance(m.media, MessageMediaPhoto)]
     direct_docs = [m for m in group if isinstance(m.media, MessageMediaDocument)]
@@ -289,8 +298,13 @@ async def request_code(client, peer, code, sink=None):
                     return [], kind, []
         if videos and time.time() - last_video >= QUIET_AFTER_VIDEO:
             break
-        if not videos and time.time() - t0 >= REPLY_TIMEOUT:
-            break
+        if not videos:
+            # their "Fuck off..." greeting can land seconds before the files,
+            # so a bot that has already answered text gets extra slack before
+            # we call it a refusal
+            limit = REPLY_TIMEOUT + (10 if saw_text else 0)
+            if time.time() - t0 >= limit:
+                break
     if videos:
         return videos, "ok", unstored
     return [], ("refused" if saw_text else "empty"), []
@@ -475,8 +489,10 @@ async def main():
             else:
                 log(f"      SKIP: {STATUS_TEXT.get(status, status)}")
                 skipped.append((pid, status))
-                if RETRY_OLD and status in ("refused", "empty"):
-                    retry_set.add(pid)      # their bot may hand it out later
+                if status == "refused" and group_age_hours(g) < 2:
+                    retry_set.add(pid)      # fresh code may just be slow — look again
+                else:
+                    retry_set.discard(pid)
                 if status == "refused":
                     refuse_streak += 1
                     if refuse_streak >= 3:
