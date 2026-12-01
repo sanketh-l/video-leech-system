@@ -40,7 +40,7 @@ OUR_BOT_USERNAME = "samvidsbot"
 TMP = os.path.join(PROJECT_DIR, "tmp")
 
 MAX_POSTS_PER_RUN = int(os.environ.get("MAX_POSTS_PER_RUN")
-                        or ENV.get("MAX_POSTS_PER_RUN", "5"))  # posts per run
+                        or ENV.get("MAX_POSTS_PER_RUN", "40"))  # posts per run
 PAUSE_MIN, PAUSE_MAX = 8, 14    # gap between one finished post and the next click
 REPLY_TIMEOUT = 20              # their bot answers in 5-10 s when it is healthy
 QUIET_AFTER_VIDEO = 10          # stop once the bundle has gone quiet
