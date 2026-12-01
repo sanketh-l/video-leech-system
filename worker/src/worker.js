@@ -67,6 +67,13 @@ export default {
       return json({ ids: parseIds(v || "") });
     }
 
+    // kick a GitHub Actions run right now (the 30-min cron does this too)
+    if (url.pathname === "/admin/dispatch") {
+      if (!adminOk(request, env)) return forbidden();
+      const force = url.searchParams.get("force") === "1";
+      return json(await maybeDispatch(env, force));
+    }
+
     // force a sweep now (cron also runs it every minute)
     if (url.pathname === "/admin/run-cleanup") {
       if (!adminOk(request, env)) return forbidden();
@@ -89,8 +96,65 @@ export default {
 
   async scheduled(event, env, ctx) {
     ctx.waitUntil(runCleanup(env));
+    ctx.waitUntil(maybeDispatch(env, false));
   }
 };
+
+// GitHub cron never fires for this repo, so the Worker cron (which runs every
+// minute anyway) starts the Actions run at :00 and :30. If a run is still
+// queued or going, it skips instead of stacking runs on top of each other.
+const DISPATCH_EVERY_MIN = 30;
+
+async function ghFetch(env, path, init) {
+  const opts = init || {};
+  const headers = Object.assign({
+    "Authorization": "Bearer " + env.GITHUB_TOKEN,
+    "Accept": "application/vnd.github+json",
+    "User-Agent": "video-leech-worker",
+  }, opts.headers || {});
+  return fetch("https://api.github.com/repos/" + env.GH_REPO + path,
+               Object.assign({}, opts, { headers: headers }));
+}
+
+async function maybeDispatch(env, force) {
+  if (!env.GITHUB_TOKEN || !env.GH_REPO) return { skipped: "not configured" };
+  const now = Date.now();
+  if (!force) {
+    if (new Date(now).getUTCMinutes() % DISPATCH_EVERY_MIN !== 0) {
+      return { skipped: "off-tick" };
+    }
+    const last = parseInt(await env.KV.get("meta:last_dispatch"), 10) || 0;
+    if (now - last < (DISPATCH_EVERY_MIN - 5) * 60 * 1000) {
+      return { skipped: "dispatched-recently" };
+    }
+  }
+  try {
+    const runs = await ghFetch(env, "/actions/runs?per_page=1");
+    if (runs.ok) {
+      const j = await runs.json();
+      const run = (j.workflow_runs || [])[0];
+      if (run && (run.status === "queued" || run.status === "in_progress")) {
+        return { skipped: "run-already-" + run.status };
+      }
+    }
+    const r = await ghFetch(env, "/actions/workflows/leech.yml/dispatches", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ref: "main" }),
+    });
+    if (r.ok || r.status === 204) {
+      await env.KV.put("meta:last_dispatch", String(now));
+      console.log("dispatched leech run " + new Date(now).toISOString());
+      return { dispatched: true, at: new Date(now).toISOString() };
+    }
+    const body = (await r.text()).slice(0, 300);
+    console.error("dispatch failed " + r.status + " " + body);
+    return { dispatched: false, status: r.status, body: body };
+  } catch (e) {
+    console.error("dispatch error " + e.message);
+    return { dispatched: false, error: e.message };
+  }
+}
 
 function parseIds(v) {
   return v.split(",").map(function (x) { return parseInt(x, 10); })

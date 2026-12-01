@@ -1,9 +1,0 @@
-name: cron-probe
-on:
-  schedule:
-    - cron: "*/5 * * * *"
-jobs:
-  probe:
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo "cron works $(date -u)"
