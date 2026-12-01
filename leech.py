@@ -127,7 +127,18 @@ def is_copyable_doc(media):
     return is_video_doc(media) or is_animation_doc(media)
 
 
+def is_photo_media(media):
+    return isinstance(media, MessageMediaPhoto)
+
+
+def is_file_media(media):
+    """Anything their bot hands out that we mirror: video, GIF or photo."""
+    return is_copyable_doc(media) or is_photo_media(media)
+
+
 def media_label(media):
+    if is_photo_media(media):
+        return "photo"
     return "GIF" if is_animation_doc(media) else "video"
 
 
@@ -275,16 +286,18 @@ async def request_code(client, peer, code, sink=None):
     while time.time() - t0 < TOTAL_CAP:
         await asyncio.sleep(2)
         for m in await fetch_since(client, peer, baseline, seen):
-            if is_copyable_doc(m.media):
+            if is_file_media(m.media):
                 videos.append(m)
                 last_video = time.time()
-                mb = m.media.document.size / 1e6
+                doc = getattr(m.media, "document", None)
+                mb = doc.size / 1e6 if doc else 0.0
+                size = f" ({mb:.1f} MB)" if mb else ""
                 label = media_label(m.media)
                 if sink is not None and await sink(m):
-                    log(f"      <- {label} {len(videos)} ({mb:.1f} MB) — stored")
+                    log(f"      <- {label} {len(videos)}{size} — stored")
                 else:
                     unstored.append(m)
-                    log(f"      <- {label} {len(videos)} ({mb:.1f} MB)")
+                    log(f"      <- {label} {len(videos)}{size}")
             elif not m.media:
                 text = text_of(m)
                 if text.startswith("/start"):
