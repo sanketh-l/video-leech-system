@@ -77,7 +77,7 @@ export default {
     // force a sweep now (cron also runs it every minute)
     if (url.pathname === "/admin/run-cleanup") {
       if (!adminOk(request, env)) return forbidden();
-      const n = await runCleanup(env);
+      const n = await runCleanup(env, true);
       return json({ cleaned: n });
     }
 
@@ -176,12 +176,26 @@ function adminOk(request, env) {
   return request.headers.get("X-Admin-Token") === env.WEBHOOK_SECRET;
 }
 
-function tg(env, method, payload) {
-  return fetch("https://api.telegram.org/bot" + env.BOT_TOKEN + "/" + method, {
+async function tg(env, method, payload) {
+  const url = "https://api.telegram.org/bot" + env.BOT_TOKEN + "/" + method;
+  const init = {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
-  });
+  };
+  let r = await fetch(url, init);
+  // Telegram allows about 30 messages a second in total. A burst of taps can
+  // hit that, so wait the retry_after it hands back instead of dropping the file.
+  for (let attempt = 0; attempt < 2 && r.status === 429; attempt++) {
+    let wait = 1;
+    try {
+      const j = await r.clone().json();
+      wait = (j.parameters && j.parameters.retry_after) || 1;
+    } catch (e) {}
+    await sleep(Math.min(wait, 10) * 1000);
+    r = await fetch(url, init);
+  }
+  return r;
 }
 
 function ttl(env) {
@@ -305,16 +319,37 @@ async function deliverBundle(env, chatId, code, files) {
   console.log("scheduled deletion for " + code + " in " + ttl(env) + "s (" + ids.length + " msgs)");
 }
 
-async function runCleanup(env) {
+// KV list requests are a hard free-tier ceiling (1,000 a day) and this cron
+// ticks 1,440 times a day, so never list unless a deletion is actually due.
+// meta:next_due is the earliest wake-up time, capped to a 10-minute heartbeat
+// so a missed pointer can never leave files up forever.
+const CLEANUP_HEARTBEAT = 600;
+const MAX_JOBS_PER_TICK = 3;   // ~11 subrequests per job keeps us under 50
+
+async function runCleanup(env, force) {
   const now = Math.floor(Date.now() / 1000);
+  if (!force) {
+    const nextDue = parseInt(await env.KV.get("meta:next_due"), 10) || 0;
+    if (nextDue > now) return 0;
+  }
   const names = await listAll(env.KV, "job:");
   let cleaned = 0;
+  let earliest = 0;
   for (const name of names) {
     const due = parseInt(name.split(":")[1], 10);
-    if (isNaN(due) || due > now) continue;
-    const job = await env.KV.get(name, "json");
+    if (isNaN(due)) continue;
+    if (due > now || cleaned >= MAX_JOBS_PER_TICK) {
+      if (!earliest || due < earliest) earliest = due;
+      continue;
+    }
+    let job = null;
+    try {
+      job = await env.KV.get(name, "json");
+    } catch (e) {
+      console.error("cleanup: bad job value for " + name + " (" + e.message + ")");
+    }
     await env.KV.delete(name);
-    if (!job) continue;
+    if (!job) { cleaned++; continue; }
 
     for (const id of job.ids || []) {
       await tg(env, "deleteMessage", { chat_id: job.chat, message_id: id });
@@ -335,6 +370,9 @@ async function runCleanup(env) {
     }
     cleaned++;
   }
+  let wake = now + CLEANUP_HEARTBEAT;
+  if (earliest && earliest < wake) wake = earliest;
+  await env.KV.put("meta:next_due", String(wake));
   if (cleaned) console.log("cleanup: processed " + cleaned + " job(s)");
   return cleaned;
 }
