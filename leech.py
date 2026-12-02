@@ -245,10 +245,16 @@ def parse_group(group):
             "codes": sorted({c for _, c in links})}
 
 
+BOT_URL = f"https://t.me/{OUR_BOT_USERNAME}"
+
+
 def our_caption(text, code):
-    """Their title text with their link replaced by ours."""
-    return re.sub(r"https://t\.me/[A-Za-z0-9_]+\?start=\S+",
-                  f"https://t.me/{OUR_BOT_USERNAME}?start={code}", text)
+    """Their brand and their link both replaced by ours."""
+    text = re.sub(r"https://t\.me/[A-Za-z0-9_]+\?start=\S+",
+                  f"{BOT_URL}?start={code}", text)
+    # "**Premium Insta**" heading -> our bot, so every forwarded post leads to us
+    text = re.sub(r"\*{0,2}\s*Premium\s+Insta\s*\*{0,2}", BOT_URL, text, flags=re.I)
+    return text
 
 
 async def newest_id(client, peer):

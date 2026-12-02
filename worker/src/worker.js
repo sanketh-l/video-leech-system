@@ -11,6 +11,8 @@
  */
 
 const DEFAULT_TTL = 600;
+// poster channel invite — every new /start is pointed here
+const CHANNEL_INVITE = "https://t.me/+RDvytHWbBpA4Nzg1";
 
 export default {
   async fetch(request, env, ctx) {
@@ -222,6 +224,8 @@ function botUser(env) {
   return env.BOT_USERNAME || "samvidsbot";
 }
 
+const MEDIA_CAPTION = "📥 More videos: https://t.me/samvidsbot";
+
 function storageChatId(env) {
   return Number(env.STORAGE_CHAT_ID);
 }
@@ -269,9 +273,12 @@ async function handleUpdate(update, env) {
       await recordClick(env, update, msg, payload);
 
       if (!payload) {
+        const who = (msg.from && msg.from.first_name) ? " " + msg.from.first_name : "";
         await tg(env, "sendMessage", {
           chat_id: chatId,
-          text: "👋 Tap a link on our channel to get the videos.",
+          text: "👋 Hello" + who + "! Welcome to " + botUser(env) + " — your video bot.\n\n" +
+            "🎬 For the latest videos, join our channel:\n" + CHANNEL_INVITE + "\n\n" +
+            "Tap any video link posted in the channel and I will send it here.",
         });
         return;
       }
@@ -302,6 +309,8 @@ async function deliverBundle(env, chatId, code, files) {
       : (type === "animation" ? "sendAnimation" : "sendDocument"));
     const body = { chat_id: chatId };
     body[type] = f.id;
+    // caption travels with the media, so a forward carries our bot name too
+    if (type !== "animation") body.caption = MEDIA_CAPTION;
     const r = await tg(env, method, body);
     const j = await r.json();
     if (j.ok) {
