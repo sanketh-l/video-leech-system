@@ -248,13 +248,16 @@ def parse_group(group):
 BOT_URL = f"https://t.me/{OUR_BOT_USERNAME}"
 
 
+POSTER_CAPTION = "Here's your link"
+
+
 def our_caption(text, code):
-    """Their brand and their link both replaced by ours."""
-    text = re.sub(r"https://t\.me/[A-Za-z0-9_]+\?start=\S+",
-                  f"{BOT_URL}?start={code}", text)
-    # "**Premium Insta**" heading -> our bot, so every forwarded post leads to us
-    text = re.sub(r"\*{0,2}\s*Premium\s+Insta\s*\*{0,2}", BOT_URL, text, flags=re.I)
-    return text
+    """Poster channel: no brand name, no extra text — the line and our link.
+
+    Their heading ("**Premium Insta**" today, whatever tomorrow) is dropped, and
+    their deep link is swapped for ours.
+    """
+    return f"{POSTER_CAPTION}\n{BOT_URL}?start={code}"
 
 
 async def newest_id(client, peer):
