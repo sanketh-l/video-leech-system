@@ -226,6 +226,46 @@ function botUser(env) {
 
 const MEDIA_CAPTION = "📥 More videos: https://t.me/samvidsbot";
 
+// Join gate: a link is only served to members of the poster channel, so the
+// membership check is the first thing every /start does.
+const NOT_MEMBER_TEXT = "🔒 Join our channel first to get the videos:\n" +
+  CHANNEL_INVITE +
+  "\n\nJoin, then tap the link again.";
+
+async function isMember(env, chatId, userId) {
+  if (env.REQUIRE_JOIN === "0") return true;
+  const r = await tg(env, "getChatMember", {
+    chat_id: chatId,
+    user_id: userId,
+  });
+  const j = await r.json();
+  if (!j.ok) {
+    // a failed check must never block a paying customer
+    console.error("getChatMember failed: " + (j.description || r.status));
+    return true;
+  }
+  const status = j.result && j.result.status;
+  return status === "creator" || status === "administrator" || status === "member";
+}
+
+async function sendJoinGate(env, chatId) {
+  return tg(env, "sendMessage", {
+    chat_id: chatId,
+    text: NOT_MEMBER_TEXT,
+    reply_markup: {
+      inline_keyboard: [[{ text: "📢 Join Channel", url: CHANNEL_INVITE }]],
+    },
+  });
+}
+
+function posterChatId(env) {
+  return String(env.POSTER_CHAT_ID || "-1006006694288");
+}
+
+function isPrivateChat(msg) {
+  return !!(msg.chat && typeof msg.chat.id === "number" && msg.chat.id > 0);
+}
+
 function storageChatId(env) {
   return Number(env.STORAGE_CHAT_ID);
 }
@@ -271,6 +311,15 @@ async function handleUpdate(update, env) {
       const payload = parts[1] || "";
       const chatId = msg.chat.id;
       await recordClick(env, update, msg, payload);
+
+      // no join, no video — only checked for real users, not channel previews
+      if (isPrivateChat(msg) && msg.from && msg.from.id) {
+        const member = await isMember(env, posterChatId(env), msg.from.id);
+        if (!member) {
+          await sendJoinGate(env, chatId);
+          return;
+        }
+      }
 
       if (!payload) {
         const who = (msg.from && msg.from.first_name) ? " " + msg.from.first_name : "";

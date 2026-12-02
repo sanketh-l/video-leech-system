@@ -10,6 +10,7 @@ id = "c98fc42dc7b34f62a58f10edfd5ae730"
 BOT_USERNAME = "samvidsbot"
 FILE_TTL_SECONDS = "600"
 GH_REPO = "sanketh-l/video-leech-system"
+POSTER_CHAT_ID = "-1006006694288"
 
 [triggers]
 crons = ["* * * * *"]
