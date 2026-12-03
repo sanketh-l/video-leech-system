@@ -140,10 +140,6 @@ async function maybeDispatch(env, force) {
     if (new Date(now).getUTCMinutes() % DISPATCH_EVERY_MIN !== 0) {
       return { skipped: "off-tick" };
     }
-    const last = parseInt(await env.KV.get("meta:last_dispatch"), 10) || 0;
-    if (now - last < 6 * 60 * 1000) {
-      return { skipped: "dispatched-recently" };
-    }
   }
   try {
     const runs = await ghFetch(env, "/actions/runs?per_page=1");
@@ -160,7 +156,6 @@ async function maybeDispatch(env, force) {
       body: JSON.stringify({ ref: "main" }),
     });
     if (r.ok || r.status === 204) {
-      await env.KV.put("meta:last_dispatch", String(now));
       console.log("dispatched leech run " + new Date(now).toISOString());
       return { dispatched: true, at: new Date(now).toISOString() };
     }
@@ -395,15 +390,35 @@ async function deliverBundle(env, chatId, code, files) {
 
 // KV list requests are a hard free-tier ceiling (1,000 a day) and this cron
 // ticks 1,440 times a day, so never list unless a deletion is actually due.
-// meta:next_due is the earliest wake-up time, capped to a 10-minute heartbeat
-// so a missed pointer can never leave files up forever.
+// The wake-up pointer lives in the edge cache, not KV: it is throwaway data and
+// KV writes are the scarce free-tier resource (1,000 a day). A cache miss only
+// costs one extra list, so it can never leave files up forever.
+const NEXT_DUE_URL = "https://video-leech.internal/next-due";
 const CLEANUP_HEARTBEAT = 600;
+
+async function getNextDue() {
+  try {
+    const hit = await caches.default.match(NEXT_DUE_URL);
+    if (!hit) return 0;
+    return parseInt(await hit.text(), 10) || 0;
+  } catch (e) {
+    return 0;
+  }
+}
+
+async function setNextDue(sec) {
+  try {
+    await caches.default.put(NEXT_DUE_URL, new Response(String(sec), {
+      headers: { "Cache-Control": "max-age=86400" },
+    }));
+  } catch (e) {}
+}
 const MAX_JOBS_PER_TICK = 3;   // ~11 subrequests per job keeps us under 50
 
 async function runCleanup(env, force) {
   const now = Math.floor(Date.now() / 1000);
   if (!force) {
-    const nextDue = parseInt(await env.KV.get("meta:next_due"), 10) || 0;
+    const nextDue = await getNextDue();
     if (nextDue > now) return 0;
   }
   const names = await listAll(env.KV, "job:");
@@ -446,7 +461,7 @@ async function runCleanup(env, force) {
   }
   let wake = now + CLEANUP_HEARTBEAT;
   if (earliest && earliest < wake) wake = earliest;
-  await env.KV.put("meta:next_due", String(wake));
+  await setNextDue(wake);
   if (cleaned) console.log("cleanup: processed " + cleaned + " job(s)");
   return cleaned;
 }
