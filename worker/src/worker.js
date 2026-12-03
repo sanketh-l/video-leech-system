@@ -19,7 +19,10 @@ export default {
     const url = new URL(request.url);
 
     if (url.pathname === "/health") {
-      return new Response("video-leech worker alive", { status: 200 });
+      return new Response("video-leech worker alive", {
+        status: 200,
+        headers: { "X-Next-Due": String(await getNextDue()) },
+      });
     }
 
     if (url.pathname === "/stats") {
